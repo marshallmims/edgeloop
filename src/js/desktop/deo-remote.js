@@ -93,9 +93,11 @@ export function interpretPacket(packet) {
     let motion = 'playing';
     if (playerState === PLAYER_PAUSED) motion = 'paused';
     else if (playerState === PLAYER_FINISHED) motion = 'finished';
+    const path = [packet.path, packet.resource, packet.identifier]
+        .find((value) => typeof value === 'string' && value) || '';
     return {
         kind: 'state',
-        path: typeof packet.path === 'string' ? packet.path : '',
+        path,
         duration: finite(packet.duration) ? packet.duration : 0,
         currentTime: finite(packet.currentTime) ? packet.currentTime : 0,
         playbackSpeed: finite(packet.playbackSpeed) ? packet.playbackSpeed : 1,

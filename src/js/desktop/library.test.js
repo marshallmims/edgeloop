@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { matchLibrary, normalizeMediaKey, scoreKeys } from './library.js';
+import { matchLibrary, matchPlayingFile, normalizeMediaKey, scoreKeys } from './library.js';
 
 const names = (row) => ({
     video: row.video.name,
@@ -114,5 +114,27 @@ describe('matchLibrary', () => {
         const script = { name: 'Movie.funscript', path: 'Movie.funscript' };
         const result = matchLibrary([file, script]);
         assert.equal(result.videos[0].video.file, file.file);
+    });
+});
+
+describe('matchPlayingFile', () => {
+    it('finds the scripts for the file the headset is playing', () => {
+        const row = matchPlayingFile('/storage/Movies/Movie.mp4', [
+            'lib/Movie.mp4',
+            'lib/Movie.funscript',
+            'lib/Movie.v0.funscript',
+            'lib/Other.funscript'
+        ]);
+        assert.equal(row.stroke.name, 'Movie.funscript');
+        assert.equal(row.vib.name, 'Movie.v0.funscript');
+    });
+
+    it('pairs scripts even when the video itself is only on the headset', () => {
+        const row = matchPlayingFile('Movie.1080p.mp4', [
+            'scripts/Movie.funscript',
+            'scripts/Movie.v0.funscript'
+        ]);
+        assert.equal(row.stroke.name, 'Movie.funscript');
+        assert.equal(row.vib.name, 'Movie.v0.funscript');
     });
 });

@@ -18,6 +18,9 @@ let paramsHome = null;
 let smbId = '';
 let smbFolder = '';
 let hostUp = false;
+let loadedScripts = { stroke: '', vib: '' };
+let lastClockAt = 0;
+let lastLibraryKey = '';
 
 function show(page) {
     const hash = hashForPage(page);
@@ -142,7 +145,9 @@ function renderLibrary(result, note) {
     if (!result || result.videos.length === 0) {
         const empty = document.createElement('p');
         empty.className = 'text-xs text-slate-500';
-        empty.textContent = 'No videos in this folder yet.';
+        empty.textContent = note && /script/.test(note)
+            ? 'No videos in this folder. Matching scripts still load when the headset plays a file with the same name.'
+            : 'No videos in this folder yet.';
         list.appendChild(empty);
         return;
     }
@@ -273,14 +278,37 @@ function bindLibrary() {
         line.textContent = served.ok ? served.url : (served.error || 'That file could not be served.');
     });
 
+    document.getElementById('shellLibraryPathBtn')?.addEventListener('click', async () => {
+        const folder = document.getElementById('shellLibraryPath')?.value || '';
+        const opened = await postJson('/desktop-api/library', { path: folder });
+        if (!opened.ok) {
+            renderLibrary({ videos: [] }, opened.error || 'That folder could not be read.');
+            return;
+        }
+        paintLibraryStatus(opened);
+        poll();
+    });
+    document.getElementById('shellFollowKind')?.addEventListener('change', () => {
+        const vlc = document.getElementById('shellFollowKind')?.value === 'vlc';
+        document.getElementById('shellVlcPassword')?.classList.toggle('hidden', !vlc);
+        const port = document.getElementById('shellFollowPort');
+        if (port && (port.value === '23554' || port.value === '8080' || !port.value)) {
+            port.value = vlc ? '8080' : '23554';
+        }
+    });
     document.getElementById('shellFollowBtn')?.addEventListener('click', async () => {
         const host = document.getElementById('shellFollowHost')?.value || '';
-        const port = Number(document.getElementById('shellFollowPort')?.value || '23554');
-        await postJson('/desktop-api/deo/follow', { host, port, enabled: true });
+        const kind = document.getElementById('shellFollowKind')?.value === 'vlc' ? 'vlc' : 'headset';
+        const port = Number(document.getElementById('shellFollowPort')?.value || (kind === 'vlc' ? '8080' : '23554'));
+        const password = document.getElementById('shellVlcPassword')?.value || '';
+        await postJson('/desktop-api/deo/follow', { host, port, kind, password, enabled: true });
         poll();
     });
     document.getElementById('shellFollowStop')?.addEventListener('click', async () => {
         await postJson('/desktop-api/deo/follow', { enabled: false });
+        const player = window.edgeloopPlayer;
+        player?.clearExternalClock?.();
+        loadedScripts = { stroke: '', vib: '' };
         poll();
     });
     document.getElementById('shellHostBtn')?.addEventListener('click', async () => {
@@ -359,20 +387,63 @@ function formatClock(seconds) {
     return `${m}:${String(s).padStart(2, '0')}`;
 }
 
+function paintLibraryStatus(body) {
+    const pathInput = document.getElementById('shellLibraryPath');
+    if (pathInput && body.library && body.library.path && document.activeElement !== pathInput) {
+        pathInput.value = body.library.path;
+    }
+    if (!body.library || !body.library.path) return;
+    const key = `${body.library.path}|${body.library.count}|${(body.library.videos || []).map((row) => row.name).join(',')}`;
+    if (key === lastLibraryKey) return;
+    lastLibraryKey = key;
+    const videos = (body.library.videos || []).map((row) => ({
+        video: { name: row.name },
+        stroke: row.stroke ? { name: row.stroke } : null,
+        vib: row.vib ? { name: row.vib } : null,
+        match: row.match
+    }));
+    const paired = videos.filter((row) => row.stroke).length;
+    const scripts = Math.max(0, Number(body.library.count) - videos.length);
+    const note = videos.length
+        ? `${body.library.path} · ${videos.length} video${videos.length === 1 ? '' : 's'}, ${paired} with a stroker script.`
+        : `${body.library.path} · ${scripts} script${scripts === 1 ? '' : 's'}. Videos can stay on the headset.`;
+    renderLibrary({ videos }, note);
+}
+
 function paintClock(body) {
     hostUp = true;
     const line = document.getElementById('shellClockLine');
     const hostNote = document.getElementById('shellHostNote');
+    const hostAddress = document.getElementById('shellHostAddress');
     if (hostNote) {
         hostNote.textContent = body.smbclient
             ? 'Share listing is available on this computer.'
             : 'Share listing needs smbclient (the Samba client). A folder on this computer works without it.';
     }
+    if (hostAddress) {
+        hostAddress.textContent = body.deo && body.deo.hosting
+            ? `Timestamp server: ${body.deo.hostAddress || `port ${body.deo.hostPort}`}`
+            : '';
+    }
+    if (body.deo && body.deo.host && document.activeElement !== document.getElementById('shellFollowHost')) {
+        const hostInput = document.getElementById('shellFollowHost');
+        if (hostInput && !hostInput.value) hostInput.value = body.deo.host;
+    }
+    if (body.deo && body.deo.port && document.activeElement !== document.getElementById('shellFollowPort')) {
+        const portInput = document.getElementById('shellFollowPort');
+        if (portInput) portInput.value = String(body.deo.port);
+    }
+    if (body.deo && body.deo.source && document.activeElement !== document.getElementById('shellFollowKind')) {
+        const kindInput = document.getElementById('shellFollowKind');
+        if (kindInput) kindInput.value = body.deo.source === 'vlc' ? 'vlc' : 'headset';
+        document.getElementById('shellVlcPassword')?.classList.toggle('hidden', body.deo.source !== 'vlc');
+    }
     if (!line) return;
     const latest = body.deo && body.deo.latest;
     if (latest) {
         const name = latest.path ? latest.path.split(/[/\\]/).pop() : 'headset';
-        line.textContent = `Headset ${formatClock(latest.currentTime)} ${latest.motion} · ${name}`;
+        const script = body.match && body.match.stroke ? body.match.stroke.name : (name ? 'no matching script' : '');
+        line.textContent = `Headset ${formatClock(latest.currentTime)} ${latest.motion} · ${name}${script ? ` · ${script}` : ''}`;
         return;
     }
     if (body.deo && body.deo.followError) {
@@ -380,10 +451,47 @@ function paintClock(body) {
         return;
     }
     if (body.deo && body.deo.hosting) {
-        line.textContent = `This app is hosting a clock on port ${body.deo.hostPort}.`;
+        line.textContent = `Timestamp server ${body.deo.hostAddress || body.deo.hostPort}`;
         return;
     }
     line.textContent = 'Headset clock off';
+}
+
+async function loadMatchedScript(which, file) {
+    const player = window.edgeloopPlayer;
+    if (!player || !file || !file.id) return;
+    if (loadedScripts[which] === file.id) return;
+    const response = await fetch(`/desktop-api/library/script?id=${encodeURIComponent(file.id)}`);
+    if (!response.ok) return;
+    const body = await response.json();
+    if (!body || typeof body.text !== 'string' || !body.name) return;
+    const blob = new File([body.text], body.name, { type: 'application/json' });
+    const ok = which === 'vib' ? await player.chooseSecondary(blob) : await player.choosePrimary(blob);
+    if (ok) {
+        loadedScripts[which] = file.id;
+        const follow = document.getElementById('playerFollowScript');
+        if (follow && !follow.checked) {
+            follow.checked = true;
+            follow.dispatchEvent(new Event('change'));
+        }
+    }
+}
+
+async function followClock(body) {
+    const player = window.edgeloopPlayer;
+    if (!player) return;
+    const latest = body.deo && body.deo.latest;
+    if (!latest) {
+        if (player.usingExternalClock?.()) player.clearExternalClock?.();
+        return;
+    }
+    player.followExternal({
+        state: latest.motion === 'playing' ? 'playing' : 'paused',
+        mediaMs: Math.max(0, Number(latest.currentTime) || 0) * 1000,
+        rate: Number(latest.playbackSpeed) || 1
+    });
+    if (body.match && body.match.stroke) await loadMatchedScript('stroke', body.match.stroke);
+    if (body.match && body.match.vib) await loadMatchedScript('vib', body.match.vib);
 }
 
 async function poll() {
@@ -392,9 +500,12 @@ async function poll() {
         if (!res.ok) throw new Error('status');
         const body = await res.json();
         paintClock(body);
+        paintLibraryStatus(body);
         paintTabLive();
+        await followClock(body);
         const video = document.getElementById('playerVideo');
-        if (body.deo && body.deo.hosting && video && video.getAttribute('src')) {
+        const following = body.deo && (body.deo.following || body.deo.latest);
+        if (!following && body.deo && body.deo.hosting && video && video.getAttribute('src')) {
             postJson('/desktop-api/deo/state', {
                 path: video.currentSrc || '',
                 currentTime: Number(video.currentTime) || 0,
@@ -403,6 +514,7 @@ async function poll() {
                 motion: video.paused ? 'paused' : 'playing'
             });
         }
+        lastClockAt = Date.now();
     } catch (e) {
         if (hostUp) return;
         const line = document.getElementById('shellClockLine');
@@ -452,7 +564,7 @@ function start() {
     }
     apply(pageFromHash(location.hash));
     poll();
-    setInterval(poll, 1000);
+    setInterval(poll, 250);
 }
 
 if (document.readyState === 'complete') start();

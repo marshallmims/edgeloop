@@ -1,12 +1,18 @@
 import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import path from 'node:path';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { startDesktopHost } from './host.mjs';
 import { followTimestampServer } from './deo-link.mjs';
+import { encodeState } from '../src/js/desktop/deo-remote.js';
 
-const host = await startDesktopHost({ appPort: 0, mediaPort: 0 });
+const host = await startDesktopHost({
+    appPort: 0,
+    mediaPort: 0,
+    statePath: path.join(tmpdir(), `edgeloop-desktop-state-${process.pid}.json`)
+});
 after(() => host.close());
 
 function get(url, headers) {
@@ -23,6 +29,10 @@ describe('desktop host', () => {
         assert.equal(status.ok, true);
         assert.equal(typeof status.smbclient, 'boolean');
         assert.equal(status.deo.hosting, false);
+        const shell = await get(`http://127.0.0.1:${host.appPort}/?shell=1`);
+        const shellHtml = await shell.text();
+        assert.match(shellHtml, /id="shellNav"/);
+        assert.match(shellHtml, /get\('shell'\) === '1'/);
     });
 
     it('serves a video with a range, at an address that ends in the file name', async () => {
@@ -75,14 +85,65 @@ describe('desktop host', () => {
             });
         }
     });
+
+    it('follows a headset and names the matching scripts in the folder', async () => {
+        const dir = mkdtempSync(path.join(tmpdir(), 'edgeloop-follow-'));
+        writeFileSync(path.join(dir, 'Scene.funscript'), '{"actions":[{"at":0,"pos":0},{"at":1000,"pos":100}]}');
+        writeFileSync(path.join(dir, 'Scene.v0.funscript'), '{"actions":[{"at":0,"pos":10},{"at":1000,"pos":20}]}');
+        const headset = net.createServer((socket) => {
+            socket.write(Buffer.from(encodeState({
+                path: '/storage/Movies/Scene.mp4',
+                duration: 30,
+                currentTime: 4,
+                playbackSpeed: 1,
+                motion: 'playing'
+            })));
+            socket.on('data', () => {});
+        });
+        await new Promise((resolve) => headset.listen(0, '127.0.0.1', resolve));
+        try {
+            const library = await fetch(`http://127.0.0.1:${host.appPort}/desktop-api/library`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ path: dir })
+            });
+            assert.equal((await library.json()).ok, true);
+            const connected = await fetch(`http://127.0.0.1:${host.appPort}/desktop-api/deo/follow`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ host: '127.0.0.1', port: headset.address().port })
+            });
+            assert.equal((await connected.json()).ok, true);
+            const seen = await waitFor(async () => {
+                const status = await (await fetch(`http://127.0.0.1:${host.appPort}/desktop-api/status`)).json();
+                return status.deo.following && status.match && status.match.stroke ? status : null;
+            });
+            assert.equal(seen.match.stroke.name, 'Scene.funscript');
+            assert.equal(seen.match.vib.name, 'Scene.v0.funscript');
+            assert.equal(seen.deo.latest.motion, 'playing');
+            const script = await (await fetch(
+                `http://127.0.0.1:${host.appPort}/desktop-api/library/script?id=${encodeURIComponent(seen.match.stroke.id)}`
+            )).json();
+            assert.equal(script.name, 'Scene.funscript');
+            assert.match(script.text, /actions/);
+        } finally {
+            headset.close();
+            await fetch(`http://127.0.0.1:${host.appPort}/desktop-api/deo/follow`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: false })
+            });
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
 });
 
 async function waitFor(read) {
     const start = Date.now();
     for (;;) {
-        const value = read();
+        const value = await read();
         if (value) return value;
-        if (Date.now() - start > 2000) throw new Error('the timestamp clock did not answer');
+        if (Date.now() - start > 3000) throw new Error('the timestamp clock did not answer');
         await new Promise((resolve) => setTimeout(resolve, 20));
     }
 }

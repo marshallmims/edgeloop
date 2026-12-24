@@ -9114,6 +9114,9 @@ if (!isRemotePage && scriptFeed && document.getElementById('playerVideo')) {
             onPlayButton: () => playPauseBtn?.click()
         }
     });
+    // The desktop shell loads as its own module. It drives this player from
+    // the headset clock, and it cannot see the binding above.
+    window.edgeloopPlayer = player;
     const STROKE_MODEL_DETAILS = {
         cactus: 'Strokes get shorter as your heart rate climbs. At your edge, the toy skips strokes and the video keeps going.',
         keep: 'Strokes stay the shape in the file. Your heart rate only turns them down. A pause in the file is a real stop.'
