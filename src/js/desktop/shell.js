@@ -68,15 +68,14 @@ function unmountSession() {
     paramsHome.appendChild(params);
 }
 
-// The Player button is what 1.1.4.13 uses to open the picture and move the
-// session controls onto it. The shell calls that same button. It does not
-// replace it.
+// The Player header button always opens the picture. The section toggle
+// is what actually opens and closes it, so Loop can put the cockpit back.
 function setPlayerOpen(open) {
     const body = document.getElementById('playerBody');
-    const button = document.getElementById('playerHeaderBtn');
-    if (!body || !button) return;
+    if (!body) return;
     const isOpen = body.dataset.player === 'on';
-    if (isOpen !== open) button.click();
+    if (isOpen === open) return;
+    document.getElementById('playerToggleBtn')?.click();
 }
 
 function bindPageClicks() {

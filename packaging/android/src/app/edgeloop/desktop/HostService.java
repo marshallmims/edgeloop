@@ -24,7 +24,7 @@ public class HostService extends Service {
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
         Notification notice = new Notification.Builder(this, "edgeloop")
             .setContentTitle("EdgeLoop is running")
-            .setContentText("Chrome can open the desktop app while this stays on.")
+            .setContentText("EdgeLoop is open in its own window.")
             .setSmallIcon(android.R.drawable.ic_media_play)
             .build();
         startForeground(7, notice);

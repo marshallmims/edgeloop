@@ -1,4 +1,4 @@
-// Build a sideload APK. The phone starts a local host and opens Chrome.
+// Build a sideload APK. The phone starts a local host and shows EdgeLoop in its own window.
 //
 //   node packaging/pack-android.mjs
 //

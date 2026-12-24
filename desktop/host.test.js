@@ -39,6 +39,12 @@ describe('desktop host', () => {
         assert.match(startHere, /EdgeLoop\.exe/);
         assert.match(startHere, /AppImage/);
         assert.match(startHere, /\.apk/);
+        assert.match(startHere, /own window/);
+        const electronMain = readFileSync(new URL('./electron-main.mjs', import.meta.url), 'utf8');
+        assert.match(electronMain, /BrowserWindow/);
+        assert.match(electronMain, /EDGELOOP_NO_OPEN/);
+        const shellJs = readFileSync(new URL('../src/js/desktop/shell.js', import.meta.url), 'utf8');
+        assert.match(shellJs, /playerToggleBtn/);
     });
 
     it('serves a video with a range, at an address that ends in the file name', async () => {

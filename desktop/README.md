@@ -4,7 +4,7 @@ This is the full application, and it is its own project. The version is tentativ
 
 Its base is the current `dev` line, including that build's player, device row, and session panels. That site, and edgeloop.app, stay the one-page cockpit. They never load this application, and 2.0 is not their version. This application shows 2.0 once it is open.
 
-On Windows, double-click **Start EdgeLoop Desktop.bat** in the main folder. The short steps are in [START-HERE.txt](../START-HERE.txt). Node.js 22 or newer is required.
+On Windows, double-click **Start EdgeLoop Desktop.bat** in the main folder. The short steps are in [START-HERE.txt](../START-HERE.txt). Node.js 22 or newer is required. The packaged Windows, Linux, and Android builds open EdgeLoop in its own window and do not need Node.js installed.
 
 You can also open it with:
 

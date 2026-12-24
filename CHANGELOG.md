@@ -8,6 +8,7 @@ credited by username.
 
 - **Soft Landing eases down from the speed the toys are already at.** A falling pulse does not speed them back up, and the session ends when the 45 seconds are done. Climax waits until Finished me.
 - **The desktop app tracks this page.** EdgeLoop 2.0 now includes the current dev build. In Library, follow the HereSphere timestamp server and the matching `.funscript` and `.v0.funscript` load from the folder. This app also hosts a timestamp server on the LAN, so another tool can follow the same playhead. Test builds for Windows, Linux, and Android are on the desktop-alpha release, and they do not need Node.js installed.
+- **The desktop app opens in its own window.** Double-clicking the Windows, Linux, or Android build opens EdgeLoop directly. It does not open a command shell or a browser tab.
 
 ## 1.1.5.38
 

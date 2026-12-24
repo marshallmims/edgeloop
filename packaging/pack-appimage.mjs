@@ -1,4 +1,4 @@
-// Build a Linux AppImage. Node is inside it. Nothing else needs to be installed.
+// Build a Linux AppImage. The window is the app. It does not open a terminal or the browser.
 //
 //   node packaging/pack-appimage.mjs
 //
@@ -24,11 +24,12 @@ function run(cmd, args, cwd, env) {
     if (result.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed`);
 }
 
-async function nodeVersion() {
-    const index = await fetch('https://nodejs.org/dist/index.json').then((r) => r.json());
-    const found = index.find((item) => item.lts && String(item.version).startsWith('v22.'));
-    if (!found) throw new Error('No Node 22 LTS build was listed.');
-    return found.version;
+async function electronVersion() {
+    const release = await fetch('https://api.github.com/repos/electron/electron/releases/latest', {
+        headers: { 'User-Agent': 'edgeloop-desktop-pack' }
+    }).then((r) => r.json());
+    if (!release.tag_name) throw new Error('No Electron release was listed.');
+    return String(release.tag_name).replace(/^v/, '');
 }
 
 async function download(url, dest) {
@@ -54,33 +55,34 @@ function copyPath(from, to) {
 }
 
 async function main() {
-    const version = await nodeVersion();
+    const version = await electronVersion();
     fs.mkdirSync(CACHE, { recursive: true });
     fs.mkdirSync(DIST, { recursive: true });
-    const archive = path.join(CACHE, `node-${version}-linux-x64.tar.xz`);
-    await download(`https://nodejs.org/dist/${version}/node-${version}-linux-x64.tar.xz`, archive);
+    const archive = path.join(CACHE, `electron-v${version}-linux-x64.zip`);
+    await download(`https://github.com/electron/electron/releases/download/v${version}/electron-v${version}-linux-x64.zip`, archive);
 
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'el-appimage-'));
     const appDir = path.join(stage, 'EdgeLoop.AppDir');
-    const share = path.join(appDir, 'usr', 'share', 'edgeloop');
-    fs.mkdirSync(path.join(appDir, 'usr', 'bin'), { recursive: true });
-    fs.mkdirSync(share, { recursive: true });
+    fs.mkdirSync(appDir, { recursive: true });
+    run('unzip', ['-q', archive, '-d', appDir]);
+    const appFiles = path.join(appDir, 'resources', 'app');
+    fs.mkdirSync(appFiles, { recursive: true });
     for (const name of KEEP) {
         const from = path.join(ROOT, name);
-        if (fs.existsSync(from)) copyPath(from, path.join(share, name));
+        if (fs.existsSync(from)) copyPath(from, path.join(appFiles, name));
     }
-
-    const unpackedRoot = path.join(stage, 'node-linux');
-    fs.mkdirSync(unpackedRoot, { recursive: true });
-    run('tar', ['-xJf', archive, '-C', unpackedRoot]);
-    const unpacked = fs.readdirSync(unpackedRoot).find((name) => name.startsWith('node-'));
-    fs.copyFileSync(path.join(unpackedRoot, unpacked, 'bin', 'node'), path.join(appDir, 'usr', 'bin', 'node'));
-    fs.chmodSync(path.join(appDir, 'usr', 'bin', 'node'), 0o755);
+    fs.writeFileSync(path.join(appFiles, 'package.json'), JSON.stringify({
+        name: 'edgeloop-desktop',
+        version: '2.0.0',
+        private: true,
+        type: 'module',
+        main: 'desktop/electron-main.mjs'
+    }, null, 2));
 
     fs.writeFileSync(path.join(appDir, 'AppRun'), `#!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
-cd "$HERE/usr/share/edgeloop" || exit 1
-exec "$HERE/usr/bin/node" desktop/host.mjs
+cd "$HERE" || exit 1
+exec "$HERE/electron" --no-sandbox
 `);
     fs.chmodSync(path.join(appDir, 'AppRun'), 0o755);
     fs.writeFileSync(path.join(appDir, 'edgeloop.desktop'), `[Desktop Entry]

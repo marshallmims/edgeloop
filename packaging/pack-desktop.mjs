@@ -1,5 +1,5 @@
 // Build a Windows folder a tester can unzip and open with EdgeLoop.exe.
-// Node is inside the folder. Nothing else needs to be installed.
+// The window is the app. It does not open a command shell or the browser.
 //
 //   node packaging/pack-desktop.mjs
 //
@@ -44,11 +44,22 @@ function run(cmd, args, cwd) {
     if (result.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed`);
 }
 
-async function nodeVersion() {
-    const index = await fetch('https://nodejs.org/dist/index.json').then((r) => r.json());
-    const found = index.find((item) => item.lts && String(item.version).startsWith('v22.'));
-    if (!found) throw new Error('No Node 22 LTS build was listed.');
-    return found.version;
+async function electronVersion() {
+    const release = await fetch('https://api.github.com/repos/electron/electron/releases/latest', {
+        headers: { 'User-Agent': 'edgeloop-desktop-pack' }
+    }).then((r) => r.json());
+    if (!release.tag_name) throw new Error('No Electron release was listed.');
+    return String(release.tag_name).replace(/^v/, '');
+}
+
+function writeAppPackage(dir) {
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+        name: 'edgeloop-desktop',
+        version: '2.0.0',
+        private: true,
+        type: 'module',
+        main: 'desktop/electron-main.mjs'
+    }, null, 2));
 }
 
 async function download(url, dest) {
@@ -73,44 +84,34 @@ function copyPath(from, to) {
     fs.copyFileSync(from, to);
 }
 
-function compileLauncher(dest) {
-    const src = path.join(ROOT, 'packaging', 'windows-launcher.c');
-    const gcc = 'x86_64-w64-mingw32-gcc';
-    run(gcc, ['-O2', '-o', dest, src, '-luser32']);
-}
-
 async function main() {
-    const version = await nodeVersion();
-    console.log('Node', version);
+    const version = await electronVersion();
+    console.log('Electron', version);
     fs.mkdirSync(CACHE, { recursive: true });
     fs.mkdirSync(DIST, { recursive: true });
 
-    const archive = path.join(CACHE, `node-${version}-win-x64.zip`);
-    await download(`https://nodejs.org/dist/${version}/node-${version}-win-x64.zip`, archive);
+    const archive = path.join(CACHE, `electron-v${version}-win32-x64.zip`);
+    await download(`https://github.com/electron/electron/releases/download/v${version}/electron-v${version}-win32-x64.zip`, archive);
 
     const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'el-desktop-'));
     const folder = path.join(stage, 'EdgeLoop Desktop');
     fs.mkdirSync(folder, { recursive: true });
+    run('unzip', ['-q', archive, '-d', folder]);
+    fs.renameSync(path.join(folder, 'electron.exe'), path.join(folder, 'EdgeLoop.exe'));
+
+    const appDir = path.join(folder, 'resources', 'app');
+    fs.mkdirSync(appDir, { recursive: true });
     for (const name of KEEP) {
         const from = path.join(ROOT, name);
-        if (fs.existsSync(from)) copyPath(from, path.join(folder, name));
+        if (fs.existsSync(from)) copyPath(from, path.join(appDir, name));
     }
-
-    const unpackedRoot = path.join(stage, 'node-win');
-    fs.mkdirSync(unpackedRoot, { recursive: true });
-    run('unzip', ['-q', archive, '-d', unpackedRoot]);
-    const unpacked = fs.readdirSync(unpackedRoot).find((name) => name.startsWith('node-'));
-    fs.mkdirSync(path.join(folder, 'runtime'), { recursive: true });
-    fs.copyFileSync(path.join(unpackedRoot, unpacked, 'node.exe'), path.join(folder, 'runtime', 'node.exe'));
-
-    compileLauncher(path.join(folder, 'EdgeLoop.exe'));
+    writeAppPackage(appDir);
     fs.writeFileSync(path.join(folder, 'START-HERE.txt'), [
         'EdgeLoop Desktop',
         '',
         '1. Unzip this folder somewhere easy, such as the Desktop.',
         '2. Double-click EdgeLoop.exe.',
-        '3. Chrome or Edge opens EdgeLoop 2.0. Leave EdgeLoop running while you play.',
-        '4. Use Chrome or Microsoft Edge. Those browsers can talk to Bluetooth heart-rate monitors and USB toys.',
+        '3. EdgeLoop opens in its own window. Close that window to quit.',
         '',
         'HereSphere',
         '- Put videos and scripts in one folder. Movie.mp4 goes with Movie.funscript and Movie.v0.funscript.',
@@ -122,7 +123,6 @@ async function main() {
         '- Connect a heart-rate monitor and a toy, then start the session.',
         '',
         'If Windows Firewall asks, allow EdgeLoop on private networks.',
-        'You do not need to install Node.js. It is already inside this folder.',
         ''
     ].join('\r\n'));
 

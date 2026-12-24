@@ -8,21 +8,20 @@ Windows
 1. Download EdgeLoop-Desktop-Windows.zip from the desktop-alpha release.
 2. Unzip it.
 3. Double-click EdgeLoop.exe.
-4. Chrome or Edge opens EdgeLoop 2.0. Leave EdgeLoop running while you play.
+4. EdgeLoop opens in its own window. Close that window to quit.
 
 Linux
 1. Download EdgeLoop-Desktop-Linux-x86_64.AppImage from the desktop-alpha release.
 2. Make it executable: chmod +x EdgeLoop-Desktop-Linux-x86_64.AppImage
-3. Run it. If the desktop will not open an AppImage, run:
+3. Run it. EdgeLoop opens in its own window.
+   If the desktop will not open an AppImage, run:
    ./EdgeLoop-Desktop-Linux-x86_64.AppImage --appimage-extract-and-run
-4. Chrome or Edge opens EdgeLoop 2.0.
 
 Android
 1. Download EdgeLoop-Desktop-Android.apk from the desktop-alpha release.
 2. Allow installs from this source if Android asks. Developer options are not required.
-3. Open EdgeLoop.
+3. Open EdgeLoop. It stays in its own window.
 4. Tap Choose video and script folder, then pick the folder.
-5. Chrome opens the app. Use Chrome so Bluetooth can connect.
 
 HereSphere, on every platform
 - Put videos and scripts in one folder. Movie.mp4 goes with Movie.funscript and Movie.v0.funscript.
