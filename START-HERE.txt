@@ -1,27 +1,35 @@
-EdgeLoop Desktop — try it on this computer
+EdgeLoop Desktop test builds
 
-1. Install Node.js 22 or newer from https://nodejs.org
-   Choose the LTS installer. Leave the defaults.
+These builds already include what they need. You do not install Node.js.
 
-2. Unzip this folder somewhere easy, such as the Desktop.
+Windows
+1. Download EdgeLoop-Desktop-Windows.zip from the desktop-alpha release.
+2. Unzip it.
+3. Double-click EdgeLoop.exe.
+4. Chrome or Edge opens EdgeLoop 2.0. Leave EdgeLoop running while you play.
 
-3. Double-click "Start EdgeLoop Desktop.bat"
-   Leave the black window open. Chrome or Edge should open EdgeLoop 2.0.
+Linux
+1. Download EdgeLoop-Desktop-Linux-x86_64.AppImage from the desktop-alpha release.
+2. Make it executable: chmod +x EdgeLoop-Desktop-Linux-x86_64.AppImage
+3. Run it. If the desktop will not open an AppImage, run:
+   ./EdgeLoop-Desktop-Linux-x86_64.AppImage --appimage-extract-and-run
+4. Chrome or Edge opens EdgeLoop 2.0.
 
-4. Use Chrome or Microsoft Edge. Those are the browsers that can talk to
-   Bluetooth heart-rate monitors and USB toys.
+Android
+1. Download EdgeLoop-Desktop-Android.apk from the desktop-alpha release.
+2. Allow installs from this source if Android asks. Developer options are not required.
+3. Open EdgeLoop.
+4. Tap Choose video and script folder, then pick the folder.
+5. Chrome opens the app. Use Chrome so Bluetooth can connect.
 
-5. To follow HereSphere:
-   - Put your videos and scripts in one folder.
-     Movie.mp4 goes with Movie.funscript and Movie.v0.funscript.
-   - In HereSphere, turn on the timestamp server and note the headset IP.
-   - In EdgeLoop, open the Library tab.
-   - Enter the folder path, for example D:\Videos, and press Use folder.
-   - Enter the headset IP, leave the port at 23554, and press Follow.
-   - Play a video in HereSphere. The matching scripts should load.
-   - Connect a heart-rate monitor and a toy, then start the session.
+HereSphere, on every platform
+- Put videos and scripts in one folder. Movie.mp4 goes with Movie.funscript and Movie.v0.funscript.
+- In HereSphere, turn on the timestamp server and note the headset IP.
+- In EdgeLoop, open Library.
+- On Windows or Linux, enter the folder path and press Use folder.
+- Enter the headset IP, leave the port at 23554, and press Follow.
+- Play a video in HereSphere. The matching scripts should load.
+- Connect a heart-rate monitor and a toy, then start the session.
 
-If Windows Firewall asks about Node.js, allow it on private networks.
-
-The website, edgeloop.app, is a different program. This folder is the
-desktop app you run on this computer.
+If a firewall asks, allow EdgeLoop on private networks.
+The website, edgeloop.app, is a different program.

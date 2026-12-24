@@ -36,7 +36,9 @@ describe('desktop host', () => {
         const launcher = readFileSync(new URL('../Start EdgeLoop Desktop.bat', import.meta.url), 'utf8');
         assert.match(launcher, /desktop\\host\.mjs/);
         const startHere = readFileSync(new URL('../START-HERE.txt', import.meta.url), 'utf8');
-        assert.match(startHere, /Start EdgeLoop Desktop\.bat/);
+        assert.match(startHere, /EdgeLoop\.exe/);
+        assert.match(startHere, /AppImage/);
+        assert.match(startHere, /\.apk/);
     });
 
     it('serves a video with a range, at an address that ends in the file name', async () => {

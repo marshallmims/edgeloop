@@ -8,6 +8,9 @@
   "scripts": {
     "test": "node --test \"src/js/**/*.test.js\" \"desktop/**/*.test.js\" app/host.test.mjs",
     "desktop": "node desktop/host.mjs",
+    "pack:desktop": "node packaging/pack-desktop.mjs",
+    "pack:appimage": "node packaging/pack-appimage.mjs",
+    "pack:android": "node packaging/pack-android.mjs",
     "smoke": "node tools/smoke.js",
     "start": "python3 -m http.server 8000",
     "app": "node app/host.mjs",

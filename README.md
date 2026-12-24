@@ -4,7 +4,13 @@ EdgeLoop is an open-source, client-side biofeedback edging engine that links Blu
 
 ## Try the desktop app
 
-On Windows, install Node.js 22 or newer, unzip this folder, and double-click **Start EdgeLoop Desktop.bat**. Leave that window open. Chrome or Edge opens EdgeLoop 2.0. The short steps, including HereSphere, are in [START-HERE.txt](START-HERE.txt).
+The desktop-alpha release has three test builds. None of them need Node.js installed.
+
+- Windows: unzip `EdgeLoop-Desktop-Windows.zip` and double-click `EdgeLoop.exe`.
+- Linux: run `EdgeLoop-Desktop-Linux-x86_64.AppImage`.
+- Android: install `EdgeLoop-Desktop-Android.apk`, then open EdgeLoop. Chrome is what talks to Bluetooth.
+
+The short steps, including HereSphere, are in [START-HERE.txt](START-HERE.txt).
 
 ---
 
