@@ -292,3 +292,32 @@ export function matchLibrary(entries) {
     const unmatched = scripts.filter((script) => !used.has(script));
     return { videos: rows, unmatched };
 }
+
+// The headset often sends only the file name. The video can live on the
+// headset while the scripts live in this folder. A matching video in the
+// library wins. With no video of that name, the scripts are paired as if
+// that file were here.
+export function matchPlayingFile(videoPath, entries) {
+    const name = basename(videoPath);
+    if (!name) {
+        return { video: null, stroke: null, vib: null, axes: emptyAxes(), match: 'none', score: 0 };
+    }
+    const list = (Array.isArray(entries) ? entries : []).map(asEntry).filter(Boolean);
+    const key = normalizeMediaKey(name);
+    const paired = matchLibrary(list);
+    let best = null;
+    for (const row of paired.videos) {
+        const score = scoreKeys(key, normalizeMediaKey(row.video.name));
+        if (!best || score > best.score) best = { row, score };
+    }
+    if (best && best.score >= 70) {
+        return { ...best.row, score: best.score };
+    }
+    const scripts = list.filter((item) => isScriptName(item.name));
+    const virtual = matchLibrary([{ name, path: name, dir: '' }, ...scripts]);
+    const row = virtual.videos[0];
+    if (!row) {
+        return { video: { name, path: name, dir: '' }, stroke: null, vib: null, axes: emptyAxes(), match: 'none', score: 0 };
+    }
+    return row;
+}

@@ -1,0 +1,64 @@
+# Rebuild the desktop-alpha test downloads whenever that branch moves.
+# The release page stays https://github.com/marshallmims/edgeloop/releases/tag/desktop-alpha.1
+name: Desktop release
+
+on:
+  push:
+    branches: [desktop-alpha]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-x86-64 zip unzip libfuse2
+          mkdir -p "$HOME/android-sdk/cmdline-tools"
+          curl -fsSL -o /tmp/android-cli.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/android-cli.zip -d /tmp/android-cli
+          rm -rf "$HOME/android-sdk/cmdline-tools/latest"
+          mv /tmp/android-cli/cmdline-tools "$HOME/android-sdk/cmdline-tools/latest"
+          yes | "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$HOME/android-sdk" "platforms;android-34" "build-tools;34.0.0"
+          curl -fsSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  /tmp/appimagetool" | sha256sum -c
+          chmod +x /tmp/appimagetool
+
+      - name: Build Windows, Linux, and Android
+        env:
+          ANDROID_HOME: ${{ github.workspace }}/../android-sdk
+          APPIMAGETOOL: /tmp/appimagetool
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          export ANDROID_HOME="$HOME/android-sdk"
+          npm test
+          npm run pack:desktop
+          npm run pack:appimage
+          npm run pack:android
+
+      - name: Update the desktop-alpha release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git tag -f desktop-alpha.1 "$GITHUB_SHA"
+          git push -f origin desktop-alpha.1
+          gh release upload desktop-alpha.1 \
+            dist/EdgeLoop-Desktop-Windows.zip \
+            dist/EdgeLoop-Desktop-Linux-x86_64.AppImage \
+            dist/EdgeLoop-Desktop-Android.apk \
+            --clobber

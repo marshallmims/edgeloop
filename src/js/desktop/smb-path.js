@@ -11,7 +11,7 @@
 // A password with a reserved character must already be percent-encoded in
 // an smb:// URL, which is how URLs work. The display form never includes it.
 
-const BAD = /[\r\n"]/;
+const BAD = /[\r\n";]/;
 
 function reject(reason) {
     return { ok: false, error: reason };
@@ -21,11 +21,23 @@ function clean(value) {
     return String(value ?? '').trim();
 }
 
-// Host, share, and path segments cannot carry a quote or a line break.
-// Those would break the listing command the host runs later.
+// Host, share, and path segments cannot carry a quote, a line break, or a
+// semicolon. smbclient splits a command string on semicolons, even inside quotes.
 function unsafe(label, value) {
-    if (BAD.test(value)) return `${label} cannot contain quotes or line breaks`;
+    if (BAD.test(value)) return `${label} cannot contain quotes, semicolons, or line breaks`;
     return '';
+}
+
+export function safeSharePath(value) {
+    const path = String(value ?? '').trim().replace(/^\/+|\/+$/g, '');
+    if (!path) return { ok: true, path: '' };
+    for (const part of path.split('/')) {
+        if (!part || part === '.' || part === '..') return reject('That folder is not on this share.');
+        const problem = unsafe('The folder', part);
+        if (problem) return reject(problem);
+        if (/[/\\]/.test(part)) return reject('Open one folder at a time.');
+    }
+    return { ok: true, path };
 }
 
 export function parseSmbLocation(input) {

@@ -1,6 +1,6 @@
 {
   "name": "edgeloop",
-  "version": "1.1.5.13",
+  "version": "1.1.5.39",
   "description": "Autonomous biofeedback edging system: links a Bluetooth heart-rate monitor to The Handy, Intiface/Buttplug.io toys and TCode strokers.",
   "private": true,
   "type": "module",
@@ -8,6 +8,9 @@
   "scripts": {
     "test": "node --test \"src/js/**/*.test.js\" \"desktop/**/*.test.js\" app/host.test.mjs",
     "desktop": "node desktop/host.mjs",
+    "pack:desktop": "node packaging/pack-desktop.mjs",
+    "pack:appimage": "node packaging/pack-appimage.mjs",
+    "pack:android": "node packaging/pack-android.mjs",
     "smoke": "node tools/smoke.js",
     "start": "python3 -m http.server 8000",
     "app": "node app/host.mjs",

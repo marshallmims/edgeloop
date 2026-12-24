@@ -26,6 +26,76 @@
       -ms-overflow-style: none;
       scrollbar-width: none;
     }
+    /* Desktop shell. Hidden without Tailwind, and still hidden on the
+       website. shell.js adds class="shell" only when the address has ?shell=1. */
+    #shellNav, #shellDeviceSlot, #shellLibrary, #shellSession, #shellEdition { display: none; }
+    html.shell #shellEdition {
+      display: inline-block !important;
+      padding: 0.1rem 0.35rem;
+      border: 1px solid #334155;
+      border-radius: 6px;
+      color: #cbd5e1;
+      font-family: ui-monospace, monospace;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      vertical-align: 1px;
+    }
+    html.shell #shellNav { display: flex !important; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+    html.shell #shellTabs {
+      display: flex;
+      flex: 1 1 16rem;
+      max-width: 28rem;
+      padding: 3px;
+      gap: 2px;
+      background: #020617;
+      border: 1px solid #1e293b;
+      border-radius: 14px;
+    }
+    html.shell #shellTabs [role="tab"] {
+      flex: 1;
+      min-height: 40px;
+      padding: 0 0.6rem;
+      border: 0;
+      border-radius: 11px;
+      background: transparent;
+      color: #94a3b8;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    html.shell #shellTabs [role="tab"][aria-selected="true"] {
+      background: #f1f5f9;
+      color: #020617;
+    }
+    html.shell #shellTabs [role="tab"]:focus-visible {
+      outline: 2px solid #38bdf8;
+      outline-offset: 1px;
+    }
+    html.shell .shell-live {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      margin-left: 6px;
+      border-radius: 99px;
+      background: #34d399;
+      vertical-align: 1px;
+    }
+    html.shell .shell-live[hidden] { display: none !important; }
+    html.shell #shellTools { display: flex; align-items: center; gap: 0.35rem; }
+    html.shell #shellTools #guideBtn span,
+    html.shell #shellTools #historyBtn span,
+    html.shell #shellTools #partnerShareBtn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    html.shell #shellDeviceSlot { display: block !important; }
+    html.shell [data-shell] { display: none !important; }
+    html.shell[data-page="session"] [data-shell="session"] { display: block !important; }
+    html.shell[data-page="library"] [data-shell="library"] { display: block !important; }
+    html.shell[data-page="session"] #playerSection,
+    html.shell[data-page="session"] #cockpit,
+    html.shell[data-page="library"] #playerSection,
+    html.shell[data-page="library"] #cockpit { display: none !important; }
+    html.shell #playerHeaderBtn,
+    html.shell #sessionParamsHeaderBtn { display: none !important; }
     /* Theater stays in the page. The stage fills the window under the
        header. The file panel and the controls move underneath, so they
        cannot paint on the letterbox. */
@@ -168,6 +238,38 @@
     }
     #sessionBundle > #manualPanel {
       grid-column: 1 / -1;
+    }
+    /* One toy fills the row. Two share it. Three share it in thirds.
+       Four or more sit in a two-column grid. A phone stacks them. */
+    #manualDevices {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    @media (min-width: 640px) {
+      #manualDevices[data-count="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      #manualDevices[data-count="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      #manualDevices[data-count="4"],
+      #manualDevices[data-count="5"],
+      #manualDevices[data-count="6"],
+      #manualDevices[data-count="7"],
+      #manualDevices[data-count="8"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    #manualDevices [data-toy-card][data-selected="yes"] {
+      box-shadow: 0 0 0 2px #c084fc;
+    }
+    /* A thumb needs a tall lane and buttons that are easy to hit. */
+    @media (max-width: 639px) {
+      body.manual-on [data-toy-lane] { min-height: 70vh; }
+      body.manual-on [data-loop-lane] { touch-action: none; }
+      body.manual-on [data-toy-mode],
+      body.manual-on [data-own] {
+        min-height: 2.75rem;
+        padding: 0.4rem 0.7rem;
+        font-size: 12px;
+      }
+      body.manual-on [data-loop-dot] {
+        height: 3.25rem;
+        width: 7rem;
+      }
     }
     #soloModeBtn[aria-pressed="true"] {
       background: rgb(30 41 59);
@@ -499,6 +601,7 @@
         <div>
           <div class="flex items-center gap-1.5">
             <h1 class="text-lg sm:text-xl font-black tracking-wide text-rose-500">EDGE<span class="text-white">LOOP</span></h1>
+            <span id="shellEdition">2.0</span>
             <span id="roleIndicator" class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 uppercase">Local Host</span>
           </div>
           <p class="text-[9px] sm:text-[10px] text-slate-500">Autonomous Biofeedback Edging System</p>
@@ -549,6 +652,83 @@
         </div>
       </div>
     </header>
+
+    <!-- Desktop shell. Hidden on the website. shell.js shows it only for ?shell=1.
+         The four tabs stay mounted: flipping does not stop a session or a video. -->
+    <nav id="shellNav" class="hidden" aria-label="EdgeLoop">
+      <div id="shellTabs" role="tablist" aria-label="Sections">
+        <button type="button" role="tab" id="shellTabLoop" data-page="loop" aria-selected="true" aria-controls="cockpit">Loop<span class="shell-live" data-live="loop" hidden></span></button>
+        <button type="button" role="tab" id="shellTabVideo" data-page="video" aria-selected="false" aria-controls="playerSection">Video<span class="shell-live" data-live="video" hidden></span></button>
+        <button type="button" role="tab" id="shellTabSession" data-page="session" aria-selected="false" aria-controls="shellSession">Session</button>
+        <button type="button" role="tab" id="shellTabLibrary" data-page="library" aria-selected="false" aria-controls="shellLibrary">Library</button>
+      </div>
+      <span id="shellClockLine" class="text-[10px] text-slate-400 font-mono ml-auto">Headset clock off</span>
+      <div id="shellTools"></div>
+    </nav>
+    <div id="shellDeviceSlot" class="hidden"></div>
+
+    <section id="shellLibrary" data-shell="library" class="hidden bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-3">
+      <div class="space-y-1">
+        <h2 class="text-sm font-bold text-slate-100">Library</h2>
+        <p class="text-[11px] text-slate-400 leading-snug">Point at a folder on this computer. When HereSphere plays a video, the script with the same name loads: <span class="font-mono">Movie.funscript</span> for the stroker and <span class="font-mono">Movie.v0.funscript</span> for the other toy. The video can stay on the headset.</p>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <input id="shellLibraryPath" type="text" placeholder="D:\Videos or /home/you/videos" aria-label="Video library folder" class="flex-1 min-h-[44px] min-w-[12rem] bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs text-slate-200 outline-none focus:border-sky-500">
+        <button id="shellLibraryPathBtn" type="button" class="min-h-[44px] px-3 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-xs font-bold cursor-pointer">Use folder</button>
+        <button id="shellFolderBtn" type="button" class="min-h-[44px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold cursor-pointer">Choose a folder</button>
+        <input id="shellFolderInput" type="file" webkitdirectory multiple class="hidden">
+      </div>
+      <div class="p-2.5 rounded-xl border border-slate-800 bg-slate-950 space-y-2">
+        <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Network share</p>
+        <p id="shellHostNote" class="text-[10px] text-slate-500 leading-snug">Checking whether this computer can list a share…</p>
+        <input id="shellSmbAddress" type="text" placeholder="smb://nas/videos or \\nas\videos" aria-label="Share address" class="w-full min-h-[44px] bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs text-slate-200 outline-none focus:border-sky-500">
+        <div class="flex flex-wrap gap-2">
+          <input id="shellSmbUser" type="text" placeholder="User" aria-label="Share user" autocomplete="username" class="flex-1 min-h-[44px] min-w-[8rem] bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs text-slate-200 outline-none focus:border-sky-500">
+          <input id="shellSmbPass" type="password" placeholder="Password" aria-label="Share password" autocomplete="current-password" class="flex-1 min-h-[44px] min-w-[8rem] bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs text-slate-200 outline-none focus:border-sky-500">
+          <button id="shellSmbBtn" type="button" class="min-h-[44px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold cursor-pointer">Open share</button>
+        </div>
+      </div>
+      <p id="shellLibrarySummary" class="text-[11px] text-slate-300"></p>
+      <div id="shellLibraryList" class="space-y-2"></div>
+      <div class="p-2.5 rounded-xl border border-slate-800 bg-slate-950 space-y-2">
+        <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Play on a television</p>
+        <p class="text-[10px] text-slate-500 leading-snug">Serves a file that is already on this computer. A television that can open a link can play that address. The toys follow the video in this app.</p>
+        <div class="flex flex-wrap gap-2">
+          <input id="shellCastPath" type="text" placeholder="D:\Videos\Scene.mp4" aria-label="Video file on this computer" class="flex-1 min-h-[44px] min-w-[12rem] bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs text-slate-200 outline-none focus:border-sky-500">
+          <button id="shellCastBtn" type="button" class="min-h-[44px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold cursor-pointer">Serve</button>
+        </div>
+        <p id="shellCastUrl" class="text-[10px] font-mono text-sky-300 break-all"></p>
+      </div>
+      <div class="p-2.5 rounded-xl border border-slate-800 bg-slate-950 space-y-2">
+        <p class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Headset clock</p>
+        <p class="text-[10px] text-slate-500 leading-snug">HereSphere hosts the timestamp server. In the headset, turn it on and note the Quest IP. Put that address here. This app follows the playhead, finds the matching scripts in the folder, and runs the toys from that clock. Port 23554 is the usual one. VLC can stand in for the headset.</p>
+        <div class="flex flex-wrap gap-2">
+          <select id="shellFollowKind" aria-label="Player" class="min-h-[44px] bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs text-slate-200">
+            <option value="headset">Headset</option>
+            <option value="vlc">VLC</option>
+          </select>
+          <input id="shellFollowHost" type="text" placeholder="192.168.1.30" aria-label="Headset IP" class="flex-1 min-h-[44px] min-w-[10rem] bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs text-slate-200 outline-none focus:border-sky-500">
+          <input id="shellFollowPort" type="number" value="23554" aria-label="Timestamp port" class="w-24 min-h-[44px] bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs text-slate-200 outline-none focus:border-sky-500">
+          <input id="shellVlcPassword" type="password" placeholder="VLC password" aria-label="VLC password" class="hidden w-28 min-h-[44px] bg-slate-900 border border-slate-700 rounded-lg px-2 text-xs text-slate-200">
+          <button id="shellFollowBtn" type="button" class="min-h-[44px] px-3 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-xs font-bold cursor-pointer">Follow</button>
+          <button id="shellFollowStop" type="button" class="min-h-[44px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer">Stop</button>
+        </div>
+        <p class="text-[10px] text-slate-500 leading-snug">This app also hosts a timestamp server, so MultiFunPlayer or ScriptPlayer can follow the same playhead. Point that tool at this computer's address, not at the headset.</p>
+        <p id="shellHostAddress" class="text-[10px] font-mono text-sky-300 break-all"></p>
+        <div class="flex flex-wrap gap-2">
+          <button id="shellHostBtn" type="button" class="min-h-[44px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-bold cursor-pointer">Host a clock</button>
+          <button id="shellHostStop" type="button" class="min-h-[44px] px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer">Stop hosting</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="shellSession" data-shell="session" class="hidden">
+      <div class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 space-y-2">
+        <h2 class="text-sm font-bold text-slate-100">Session setup</h2>
+        <p class="text-[11px] text-slate-400 leading-snug">Duration, guards, voice, and backup. Devices stay in the bar. Loop and Video do not carry these.</p>
+        <div id="shellSessionHost"></div>
+      </div>
+    </section>
 
     <div id="deviceBar" class="space-y-1.5">
           <div class="flex items-center justify-between gap-2">
@@ -848,9 +1028,6 @@
           <div id="sessionBundle" class="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 min-w-0">
             <div id="sessionSetupBar">
               <p id="sessionSetupTitle" class="text-[10px] font-bold uppercase tracking-wider text-slate-300">Session Setup</p>
-              <div id="sessionSetupManual" class="hidden shrink-0">
-                <button id="manualModeBtn" type="button" aria-pressed="false" class="shrink-0 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-bold px-3 py-2 rounded-xl text-xs cursor-pointer">Manual Control</button>
-              </div>
             </div>
 
 <div id="sessionSetupHome" class="space-y-3">
@@ -1004,7 +1181,7 @@
               </label>
               <label class="flex items-center gap-1.5">
                 <input id="trainEdgesInput" type="number" min="1" max="20" value="5" class="w-14 min-h-[2.75rem] bg-slate-900 border border-slate-700 rounded-lg px-2 text-center text-sm font-mono font-bold text-amber-300 outline-none focus:border-amber-500">
-                edges, then finish
+                <span id="trainEdgesEnding">edges, then finish</span>
               </label>
             </div>
             </div>
@@ -1075,7 +1252,7 @@
                 </span>
               </div>
               <p class="text-[9px] text-slate-300 mt-0.5 leading-snug">
-                Hold the edge. After enough holds, it offers to finish you.
+                Hold the edge. The ending you picked runs when the holds are done.
               </p>
             </button>
 
@@ -1111,21 +1288,12 @@
         <section id="manualPanel" class="hidden space-y-3">
           <p id="manualHint" class="text-[10px] text-slate-400 leading-snug">EdgeLoop is driving from their pulse. Manual Control takes the toys from a stop.</p>
           <div id="manualLive" class="hidden space-y-3">
-            <div id="manualModes" class="flex flex-wrap gap-1.5">
-              <button id="manualSliderBtn" type="button" aria-pressed="true" class="px-2.5 py-1.5 rounded-lg bg-purple-600 text-white text-[11px] font-bold cursor-pointer">Slider</button>
-              <button id="manualFloatBtn" type="button" aria-pressed="false" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-100 cursor-pointer">Float</button>
-              <button id="manualLoopBtn" type="button" aria-pressed="false" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-100 cursor-pointer">Loop</button>
-              <button id="manualTraditionalBtn" type="button" aria-pressed="false" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-100 cursor-pointer">Traditional</button>
-            </div>
-            <div id="manualTouch" class="space-y-1.5">
-              <div id="manualLoopStage" class="relative h-44 rounded-xl border border-slate-700 bg-slate-950 touch-none" aria-label="Drag a dot. Higher is more. The bottom is nothing."></div>
-              <div id="manualViz" class="min-h-[2.5rem]"></div>
-              <p id="manualTouchHint" class="text-[9px] text-slate-500 leading-snug">Higher is more. The bottom is nothing. Letting go returns the dot to nothing. Float keeps it where you leave it. Loop repeats the shape you draw. The line under each toy is what it is doing.</p>
-            </div>
-            <div id="manualDevices" class="grid grid-cols-1 sm:grid-cols-2 gap-2"></div>
+            <div id="manualDevices" class="grid gap-2"></div>
             <div id="manualPatternBlock">
-              <p class="text-[9px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">Loops</p>
+              <p class="text-[9px] font-bold uppercase tracking-wider text-slate-500 mb-1">Loops</p>
+              <p id="manualLoopTarget" class="text-[10px] text-slate-400 leading-snug mb-1.5">Tap a toy box, then a loop. Save keeps that toy's loop on this device.</p>
               <div id="manualPatterns" class="flex flex-wrap gap-1.5"></div>
+              <button id="manualSaveLoopBtn" type="button" class="mt-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-100 cursor-pointer">Save this loop</button>
             </div>
           </div>
         </section>
@@ -1170,12 +1338,19 @@
           <div class="min-w-0">
             <p class="text-[10px] font-bold uppercase tracking-wider text-purple-300">Controllee</p>
             <p id="controlleeStatus" class="text-sm font-bold text-amber-300">Waiting for a controller</p>
-            <p class="text-[10px] text-slate-400 leading-snug mt-1">Your toys and heart rate stay on this screen. Play Style, Session Endgame, and Stimulation Intensity are on the controller's screen. Stop here still stops your toys. Solo puts this page back.</p>
+            <p class="text-[10px] text-slate-400 leading-snug mt-1">Your toys and heart rate stay on this screen. The controller link opens on a phone or a computer. Stop here still stops your toys. Solo puts this page back.</p>
           </div>
         </div>
         <div class="flex gap-2">
           <input id="controlleeShareUrl" type="text" readonly aria-label="Controller link" class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 font-mono text-[10px] text-slate-300 select-all outline-none">
           <button id="controlleeCopyBtn" type="button" class="bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer">Copy</button>
+        </div>
+        <div class="space-y-1">
+          <p class="text-[10px] text-slate-400 leading-snug">Agent link. An AI or another app reads this and sends commands. Add /session and open it as a WebSocket to stay live. Closing that socket does not stop the session. A person uses the controller link above. That link should contain ?agent=. Anyone with either link can run the session until you turn Share Control off.</p>
+          <div class="flex gap-2">
+            <input id="agentShareUrl" type="text" readonly aria-label="Agent link" class="flex-1 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 font-mono text-[10px] text-slate-300 select-all outline-none">
+            <button id="agentCopyBtn" type="button" class="bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold px-3 py-1.5 rounded-lg cursor-pointer">Copy</button>
+          </div>
         </div>
       </section>
 
@@ -1283,6 +1458,9 @@
           <!-- 60-Second Real-Time Canvas -->
           <div class="relative">
             <canvas id="hrChart" class="block w-full h-20 sm:h-24 bg-slate-950 rounded-xl border border-slate-800/80"></canvas>
+            <button id="commandChartToggle" type="button" class="hidden mt-1.5 text-[10px] font-bold text-purple-300 hover:text-purple-100 cursor-pointer">Hide controller</button>
+            <canvas id="commandChart" class="hidden mt-1.5 block w-full h-16 bg-slate-950 rounded-xl border border-purple-900/60" aria-label="What the controller is sending"></canvas>
+            <p id="commandChartLabel" class="hidden text-[9px] text-slate-500 leading-snug">What the controller is sending. 0 is off, 100 is full. This is the command, not proof the toy moved.</p>
             <div id="staleAlert" class="absolute inset-0 bg-slate-950/85 backdrop-blur-[1px] rounded-xl flex items-center justify-center text-center px-3 text-xs font-bold text-rose-400 hidden">
               <span id="staleAlertText">WATCHDOG: NO HEART-RATE READING, MOTORS HALTED</span>
             </div>
@@ -1389,7 +1567,7 @@
       <div class="flex flex-wrap justify-center items-center gap-x-3 gap-y-1">
         <span>© 2026 EdgeLoop.app</span>
         <span>•</span>
-        <span id="appVersion" class="font-mono">v1.1.5.13</span>
+        <span id="appVersion" class="font-mono">v1.1.5.39</span>
         <span id="devHostBadge" class="hidden font-bold text-amber-300">DEV</span>
         <span>•</span>
         <button id="footerChangelogBtn" type="button" class="hover:text-slate-300 transition underline cursor-pointer">Changelog</button>
@@ -1398,7 +1576,7 @@
         <span>•</span>
         <a href="https://discuss.eroscripts.com/t/edgeloop-app-autonomous-real-time-cardiac-biofeedback-edging-funscript-generator/336717/28" target="_blank" rel="noopener noreferrer" class="hover:text-slate-300 transition underline">Eroscripts Thread</a>
         <span>•</span>
-        <a href="https://discord.gg/ZFrkehxAC" target="_blank" rel="noopener noreferrer" class="hover:text-slate-300 transition underline">Discord</a>
+        <a href="https://discord.gg/ZSqmV7ctcU" target="_blank" rel="noopener noreferrer" class="hover:text-slate-300 transition underline">Discord</a>
         <span>•</span>
         <a href="https://github.com/marshallmims/edgeloop" target="_blank" rel="noopener noreferrer" class="hover:text-slate-300 transition underline">GitHub</a>
         <span>•</span>
@@ -1602,7 +1780,7 @@
             short, with the VacuGlide's own power button within reach. To stop it, use EdgeLoop's STOP or the
             VacuGlide's own power button. If you stop it from Autoblow's app during a session, EdgeLoop pauses instead
             of starting it again. Tell us what happened, good or bad, on
-            <a href="https://discord.gg/ZFrkehxAC" target="_blank" rel="noopener noreferrer" class="underline text-amber-200 hover:text-white">Discord</a>.
+            <a href="https://discord.gg/ZSqmV7ctcU" target="_blank" rel="noopener noreferrer" class="underline text-amber-200 hover:text-white">Discord</a>.
           </p>
         </div>
         <p class="text-xs text-slate-400">Turn on your VacuGlide's online mode (hold its mode button for about 2.5 seconds), then enter the device token Autoblow gave it. <a href="https://autoblowme.com/vacuglide-2/device-token" target="_blank" rel="noopener noreferrer" class="text-purple-400 hover:underline">Autoblow shows how to find the token</a>.</p>
@@ -1750,10 +1928,10 @@
             </span>
           </label>
           <p class="text-[9px] text-slate-400 leading-snug">
-            Off until you turn it on. The log stays in this browser. EdgeLoop does not upload it, and it has no account to attach it to. Stop a session and a JSON download appears on that row. Download debug log saves what The Handy was just sent, even mid-session. Post it in <a href="https://discord.gg/ZFrkehxAC" target="_blank" rel="noopener noreferrer" class="underline text-amber-200/90 hover:text-white">Discord</a> if you want a hand reading what the toys did.
+            Off until you turn it on. The log stays in this browser. EdgeLoop does not upload it, and it has no account to attach it to. Stop a session and a JSON download appears on that row. Download debug log saves what The Handy was just sent, even mid-session. Post it in <a href="https://discord.gg/ZSqmV7ctcU" target="_blank" rel="noopener noreferrer" class="underline text-amber-200/90 hover:text-white">Discord</a> if you want a hand reading what the toys did.
           </p>
           <p class="text-[9px] text-slate-400 leading-snug">
-            The file has your heart rate once a second, the speeds sent to the toys, your session settings, the make and model of the toys that were on, and the recent Handy position commands. It leaves out Handy keys, device tokens, Bluetooth addresses, and the names of videos and scripts. The live edgeloop.app site leaves this off.
+            The file has your heart rate once a second, the speeds sent to the toys, your session settings, the make and model of the toys that were on, the recent Handy position commands, and Share Control link events. It leaves out Handy keys, device tokens, Bluetooth addresses, IP addresses, room links, peer ids, and the names of videos and scripts.
           </p>
           <button id="sessionLogDownload" type="button" class="px-2.5 py-1.5 rounded-lg bg-amber-950 hover:bg-amber-900 border border-amber-700 text-amber-100 text-[10px] font-bold cursor-pointer">Download debug log</button>
         </div>
@@ -1874,6 +2052,17 @@
                 <div class="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-purple-600"></div>
               </label>
             </div>
+          </div>
+
+          <div class="p-2.5 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
+            <div class="flex justify-between items-center gap-2">
+              <label for="focusWarningToggle" class="text-xs font-bold text-slate-200">Focused window warning</label>
+              <label class="relative inline-flex items-center cursor-pointer shrink-0">
+                <input id="focusWarningToggle" type="checkbox" checked class="sr-only peer">
+                <div class="w-8 h-4 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-3 after:w-3 after:transition-all peer-checked:bg-purple-600"></div>
+              </label>
+            </div>
+            <p class="text-[9px] text-slate-400 leading-snug">Shows when this window is not in front, because keys and toy updates can go to the other window. The warning sits on top and leaves the page usable. Don't show this again turns this off. Turn it back on here.</p>
           </div>
 
           <div class="p-2.5 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
@@ -2201,7 +2390,24 @@ python3 -m http.server 8787</pre>
     })();
   </script>
 
+  <div id="focusLostOverlay" class="hidden fixed inset-x-0 top-0 z-[80] flex justify-center p-4 sm:p-8 pointer-events-none" role="status" aria-live="polite">
+    <div id="focusLostCard" class="mt-10 max-w-xl w-full bg-slate-900 border border-amber-400/80 text-amber-50 text-sm px-4 py-3.5 rounded-2xl shadow-2xl shadow-black/50 space-y-2" style="pointer-events: auto">
+      <p id="focusLostMsg" class="font-semibold leading-snug">EdgeLoop is not the focused window. Click the page to bring it back. Space and the other keys are going to the other window, and toy updates can slow down until this page is in front.</p>
+      <button id="focusLostDismiss" type="button" class="w-full px-3 py-2 rounded-lg bg-amber-950 hover:bg-amber-900 border border-amber-700 text-[11px] font-bold text-amber-100 cursor-pointer">Don't show this again</button>
+    </div>
+  </div>
+
   <!-- Module Entrypoint -->
   <script type="module" src="./src/js/app.js"></script>
+  <script>
+    // The paged shell is a different window from the site. dev.edgeloop.app
+    // and edgeloop.app never ask for it, so they never load it.
+    if (new URLSearchParams(location.search).get('shell') === '1') {
+      const shellScript = document.createElement('script');
+      shellScript.type = 'module';
+      shellScript.src = './src/js/desktop/shell.js';
+      document.body.appendChild(shellScript);
+    }
+  </script>
 </body>
 </html>

@@ -138,16 +138,91 @@ export function followPosition(percent, envMin = 0, envMax = 100, margin = HANDY
     return Math.round(bounds.min + (p / 100) * span);
 }
 
+// Milliseconds of travel for each percent of the rail. 10 ms made a full
+// stroke take about a second, which is slower than the slider can hold, and
+// a later command that only changed the target a little was then given the
+// 120 ms floor while the carriage was still far away. 4 ms is a full stroke
+// in 400 ms: still long enough to arrive before the brake, and one speed
+// for a long trip and a short one. The floor stays at the stream interval
+// so a tiny move is not a jab into the end stop.
+export const HDSP_MS_PER_PERCENT = 4;
+export const HDSP_MIN_DURATION_MS = 120;
+export const HDSP_MAX_DURATION_MS = 480;
+// A slow finger is given up to this long to arrive, so the carriage glides
+// into the next point instead of sprinting and braking on every sample.
+export const HDSP_GLIDE_CAP_MS = 480;
+
+// Rated travel, from the maker's comparison (thehandy.com), not an overclock.
+// Handy 1 is mains only. Handy 2 and Handy 2 Pro both have a battery.
+// Stroke is 110 mm on the 1 and 125 mm on both 2s. Top speed is 400 mm/s
+// on the 1 and the 2, and 450 mm/s on the Pro. The Pro's 800 mm/s mode is
+// an overclock and is not used here.
+export const HANDY_DEVICES = Object.freeze({
+    handy1: Object.freeze({ id: 'handy1', label: 'Handy 1', strokeMm: 110, maxMmPerSec: 400, hasBattery: false }),
+    handy2: Object.freeze({ id: 'handy2', label: 'Handy 2', strokeMm: 125, maxMmPerSec: 400, hasBattery: true }),
+    handy2pro: Object.freeze({ id: 'handy2pro', label: 'Handy 2 Pro', strokeMm: 125, maxMmPerSec: 450, hasBattery: true })
+});
+
+// Milliseconds for one percent of the rail at that model's rated top speed.
+export function hdspTimingFor(device) {
+    if (!device || !Number.isFinite(device.strokeMm) || !Number.isFinite(device.maxMmPerSec) || device.maxMmPerSec <= 0) return null;
+    const full = Math.round((device.strokeMm / device.maxMmPerSec) * 1000);
+    return { msPerPercent: full / 100, minDurationMs: 40, maxDurationMs: full };
+}
+
+// Which Handy answered. capabilities.battery is the maker's own flag.
+// x_max_speed_theoretical is the rated ceiling. x_max_speed is skipped when
+// overclock is on, because that number can be the 800 mm/s mode.
+export function classifyHandyDevice({ info, capabilities, slider } = {}) {
+    const name = String((info && (info.hw_model_name || info.model || info.hwVersion)) || '');
+    const namedPro = /pro/i.test(name);
+    const batteryKnown = Boolean(capabilities && typeof capabilities.battery === 'boolean');
+    const hasBattery = batteryKnown && capabilities.battery === true;
+    const theoretical = Number(slider && slider.x_max_speed_theoretical);
+    const overclock = Boolean(slider && slider.overclock_enabled === true);
+    const rawMax = Number(slider && slider.x_max_speed);
+    const rated = Number.isFinite(theoretical) && theoretical >= 50 && theoretical <= 500
+        ? theoretical
+        : (!overclock && Number.isFinite(rawMax) && rawMax >= 50 && rawMax <= 500 ? rawMax : null);
+    const strokeStop = Number(slider && slider.x_stroke_max);
+    const travel = Number(slider && slider.x_limit_stop) - Number(slider && slider.x_limit_start);
+    const stroke = Number.isFinite(strokeStop) && strokeStop > 40 ? strokeStop : (Number.isFinite(travel) && travel > 40 ? travel : null);
+    const major = firmwareMajor(info);
+    if (namedPro || (hasBattery && rated !== null && rated >= 430)) return HANDY_DEVICES.handy2pro;
+    if (hasBattery || (stroke !== null && stroke >= 120)) return rated !== null && rated >= 430 ? HANDY_DEVICES.handy2pro : HANDY_DEVICES.handy2;
+    if (batteryKnown && !hasBattery) return HANDY_DEVICES.handy1;
+    if (major !== null && major < 4) return HANDY_DEVICES.handy1;
+    return null;
+}
+
+// Where the carriage should be now, partway through the move that was sent.
+// `leg` is { from, to, duration, sentAt }. Unknown or finished legs return
+// the end they have reached, or -1 when there is nothing to go on.
+export function hdspEstimatedPosition(leg, now) {
+    if (!leg) return -1;
+    const from = Number(leg.from);
+    const to = Number(leg.to);
+    if (!Number.isFinite(from) || from < 0 || !Number.isFinite(to)) return -1;
+    const duration = Number(leg.duration);
+    const sentAt = Number(leg.sentAt);
+    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(sentAt) || !Number.isFinite(now)) return from;
+    const elapsed = now - sentAt;
+    if (elapsed <= 0) return from;
+    const progress = Math.min(1, elapsed / duration);
+    return from + (to - from) * progress;
+}
+
 // How an HDSP move may be sent. `position` and `lastPosition` are percents of
 // the full stroke. `lastPosition` below 0 means the sleeve position is not
-// known yet. `intervalMs` is the soonest another command is allowed out.
+// known yet. Pass the estimated position, not the last target, while a move
+// is still in flight.
 //
 // The carriage always brakes at the target. Leaving stopOnTarget off lets it
 // keep traveling after the target, through the end stop, and the firmware
 // then locks it there: at the bottom, or at the top, until it will not follow
 // the finger back. A longer move is given more time. A short one still lasts
 // at least the stream interval, so the next finger position can replace it.
-export function hdspMove(position, lastPosition) {
+export function hdspMove(position, lastPosition, timing = null, paceMs = null) {
     const pos = clampPercent(position, 0);
     const known = Number.isFinite(Number(lastPosition)) && Number(lastPosition) >= 0;
     const last = known ? clampPercent(lastPosition, 0) : pos;
@@ -155,10 +230,24 @@ export function hdspMove(position, lastPosition) {
     // from the wrong place runs the carriage into the end stop, and firmware
     // 4 then holds it there.
     const distance = known ? Math.abs(pos - last) : 100;
-    // The carriage brakes at the target. A tenth of a second is only enough
-    // for about a fifth of the rail, so the sleeve looked like it had a
-    // short stroke. A full trip is given long enough to actually arrive.
-    const duration = Math.round(Math.min(900, Math.max(120, distance * 10)));
+    const per = Number(timing && timing.msPerPercent);
+    const lo = Number(timing && timing.minDurationMs);
+    const hi = Number(timing && timing.maxDurationMs);
+    const msPer = Number.isFinite(per) && per > 0 ? per : HDSP_MS_PER_PERCENT;
+    const minDuration = Number.isFinite(lo) && lo > 0 ? lo : HDSP_MIN_DURATION_MS;
+    const maxDuration = Number.isFinite(hi) && hi > 0 ? hi : HDSP_MAX_DURATION_MS;
+    // Rated top speed is the shortest honest time. A slow finger takes longer,
+    // about as long as the gap since the last point, so the sleeve is still
+    // moving when the next point arrives instead of stopping between them.
+    const atRated = distance * msPer;
+    const pace = Number(paceMs);
+    const glide = known && Number.isFinite(pace) && pace > 0
+        ? Math.min(HDSP_GLIDE_CAP_MS, pace * 1.6)
+        : 0;
+    const duration = Math.round(Math.min(
+        Math.max(maxDuration, HDSP_GLIDE_CAP_MS),
+        Math.max(minDuration, Math.max(atRated, glide))
+    ));
     return { position: pos, duration, stopOnTarget: true };
 }
 
@@ -173,7 +262,10 @@ export function firmwareMajor(info) {
 
 export function hdspBody(move) {
     const position = clampPercent(move && move.position, 0);
-        const duration = Math.round(Math.min(900, Math.max(120, Number(move && move.duration) || 120)));
+    const duration = Math.round(Math.min(
+        HDSP_MAX_DURATION_MS,
+        Math.max(HDSP_MIN_DURATION_MS, Number(move && move.duration) || HDSP_MIN_DURATION_MS)
+    ));
     return {
         position,
         duration,
@@ -253,19 +345,6 @@ export function classifyHandyResponse(httpOk, status, body, path = '') {
         return { ok: false, message: `Device rejected command${where}`, code: HANDY_RESULT_ERROR };
     }
     return { ok: true, message: '', code: null };
-}
-
-// Pull a battery percentage out of a GET /info reply. The v2 spec has no
-// battery endpoint, so any of these fields is best-effort. Returns null when
-// nothing usable is present. Only fractional 0-1 values are scaled to percent.
-export function parseBatteryLevel(info) {
-    if (!info || typeof info !== 'object') return null;
-    const raw = info.battery ?? info.batteryLevel ?? info.battery_level ?? info.level ?? null;
-    if (raw === null || raw === undefined || typeof raw === 'boolean') return null;
-    const n = Number(raw);
-    if (!Number.isFinite(n) || n < 0) return null;
-    const scaled = (n > 0 && n <= 1 && !Number.isInteger(n)) ? n * 100 : n;
-    return Math.max(0, Math.min(100, Math.round(scaled)));
 }
 
 // Build the human-readable "fw x.y, model" suffix for the status line.

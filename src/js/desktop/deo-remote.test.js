@@ -45,6 +45,11 @@ describe('HereSphere / DeoVR timestamp packets', () => {
         assert.equal(seen.playerState, PLAYER_PLAYING);
     });
 
+    it('HereSphere can send the file as resource instead of path', () => {
+        const seen = interpretPacket({ resource: 'Scene.mp4', currentTime: 2, duration: 8, playbackSpeed: 1 });
+        assert.equal(seen.path, 'Scene.mp4');
+    });
+
     it('pause is playerState 1', () => {
         const [packet] = createPacketReader().push(encodeState({ path: 'a.mp4', currentTime: 3, motion: 'paused' }));
         assert.equal(packet.motion, 'paused');

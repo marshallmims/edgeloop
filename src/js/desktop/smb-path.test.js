@@ -42,6 +42,13 @@ describe('SMB addresses', () => {
         assert.equal(parsed.ok, false);
     });
 
+    it('refuses a semicolon in a share name, which smbclient would treat as a second command', () => {
+        const parsed = parseSmbLocation('smb://nas/videos/studio');
+        assert.equal(parsed.ok, true);
+        assert.equal(childPath(parsed.location, 'clip; put /tmp/secret stolen').ok, false);
+        assert.equal(parseSmbLocation('smb://nas/videos/clip;ls').ok, false);
+    });
+
     it('steps into a child and back to the parent', () => {
         const parsed = parseSmbLocation('smb://nas/videos/studio');
         const child = childPath(parsed.location, 'Scene.mp4');
