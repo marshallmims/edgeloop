@@ -12,6 +12,10 @@ import android.os.IBinder;
 public class HostService extends Service {
     static DesktopHost host;
 
+    static String apiToken() {
+        return host == null ? "" : host.apiToken;
+    }
+
     static void setLibraryTree(Context context, Uri tree) {
         context.getSharedPreferences("edgeloop", MODE_PRIVATE).edit().putString("libraryTree", tree.toString()).apply();
         if (host != null) host.scanTree(context, tree);

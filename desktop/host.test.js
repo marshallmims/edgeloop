@@ -45,6 +45,14 @@ describe('desktop host', () => {
         assert.match(electronMain, /EDGELOOP_NO_OPEN/);
         const shellJs = readFileSync(new URL('../src/js/desktop/shell.js', import.meta.url), 'utf8');
         assert.match(shellJs, /playerToggleBtn/);
+        const state = await get(`http://127.0.0.1:${host.appPort}/desktop/desktop-state.json`);
+        assert.equal(state.status, 404);
+        const foreign = await fetch(`http://127.0.0.1:${host.appPort}/desktop-api/status`, {
+            headers: { Origin: 'http://evil.example' }
+        });
+        assert.equal(foreign.status, 403);
+        const home = await get(host.url);
+        assert.equal(home.headers.get('access-control-allow-origin'), null);
     });
 
     it('serves a video with a range, at an address that ends in the file name', async () => {
@@ -80,7 +88,12 @@ describe('desktop host', () => {
         await fetch(`http://127.0.0.1:${host.appPort}/desktop-api/deo/state`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ path: 'Scene.mp4', currentTime: 8.5, duration: 90, motion: 'playing' })
+            body: JSON.stringify({
+                path: 'http://192.168.1.8:17322/media/secrettoken/Scene.mp4',
+                currentTime: 8.5,
+                duration: 90,
+                motion: 'playing'
+            })
         });
         const follow = followTimestampServer({ host: '127.0.0.1', port: openedBody.deo.hostPort });
         try {

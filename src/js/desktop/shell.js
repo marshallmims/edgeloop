@@ -227,11 +227,34 @@ async function openRow(row) {
     show('video');
 }
 
+const hostToken = new URLSearchParams(location.search).get('hostToken') || '';
+
+function clockFileName(value) {
+    const text = String(value || '').trim();
+    if (!text) return '';
+    try {
+        if (/^https?:\/\//i.test(text)) {
+            const url = new URL(text);
+            const parts = url.pathname.split('/').filter(Boolean);
+            return decodeURIComponent(parts.pop() || '');
+        }
+    } catch (e) {}
+    const clean = text.split('?')[0].replace(/\\/g, '/');
+    const cut = clean.lastIndexOf('/');
+    return cut >= 0 ? clean.slice(cut + 1) : clean;
+}
+
+function apiHeaders(extra = {}) {
+    const headers = { ...extra };
+    if (hostToken) headers['X-EdgeLoop-Token'] = hostToken;
+    return headers;
+}
+
 async function postJson(url, body) {
     try {
         const res = await fetch(url, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: apiHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify(body)
         });
         return await res.json();
@@ -460,7 +483,9 @@ async function loadMatchedScript(which, file) {
     const player = window.edgeloopPlayer;
     if (!player || !file || !file.id) return;
     if (loadedScripts[which] === file.id) return;
-    const response = await fetch(`/desktop-api/library/script?id=${encodeURIComponent(file.id)}`);
+    const response = await fetch(`/desktop-api/library/script?id=${encodeURIComponent(file.id)}`, {
+        headers: apiHeaders()
+    });
     if (!response.ok) return;
     const body = await response.json();
     if (!body || typeof body.text !== 'string' || !body.name) return;
@@ -495,7 +520,7 @@ async function followClock(body) {
 
 async function poll() {
     try {
-        const res = await fetch('/desktop-api/status');
+        const res = await fetch('/desktop-api/status', { headers: apiHeaders() });
         if (!res.ok) throw new Error('status');
         const body = await res.json();
         paintClock(body);
@@ -506,7 +531,7 @@ async function poll() {
         const following = body.deo && (body.deo.following || body.deo.latest);
         if (!following && body.deo && body.deo.hosting && video && video.getAttribute('src')) {
             postJson('/desktop-api/deo/state', {
-                path: video.currentSrc || '',
+                path: clockFileName(video.currentSrc || video.getAttribute('src') || ''),
                 currentTime: Number(video.currentTime) || 0,
                 duration: Number(video.duration) || 0,
                 playbackSpeed: Number(video.playbackRate) || 1,

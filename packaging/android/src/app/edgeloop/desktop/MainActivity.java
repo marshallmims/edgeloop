@@ -39,7 +39,16 @@ public class MainActivity extends Activity {
             requestPermissions(new String[] { "android.permission.POST_NOTIFICATIONS" }, 8);
         }
         startForegroundService(new Intent(this, HostService.class));
-        view.postDelayed(() -> view.loadUrl("http://127.0.0.1:17321/?shell=1#/loop"), 400);
+        view.postDelayed(this::openApp, 400);
+    }
+
+    private void openApp() {
+        String token = HostService.apiToken();
+        if (token.isEmpty()) {
+            view.postDelayed(this::openApp, 200);
+            return;
+        }
+        view.loadUrl("http://127.0.0.1:17321/?shell=1&hostToken=" + token + "#/loop");
     }
 
     @Override

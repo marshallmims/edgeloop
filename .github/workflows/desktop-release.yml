@@ -36,6 +36,7 @@ jobs:
           mv /tmp/android-cli/cmdline-tools "$HOME/android-sdk/cmdline-tools/latest"
           yes | "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$HOME/android-sdk" "platforms;android-34" "build-tools;34.0.0"
           curl -fsSL -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          echo "e8c1169c4af66c3184d7ee110713d4be04befe671fa358e2c1591ee840553b03  /tmp/appimagetool" | sha256sum -c
           chmod +x /tmp/appimagetool
 
       - name: Build Windows, Linux, and Android

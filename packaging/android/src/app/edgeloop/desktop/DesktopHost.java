@@ -23,12 +23,14 @@ import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 // The same desktop API the Node host serves, small enough to run on a phone.
-// Chrome opens the page. This process owns the headset clock and the folder.
+// The app window opens the page. This process owns the headset clock and the folder.
 public class DesktopHost {
+    final String apiToken = UUID.randomUUID().toString();
     private final AssetManager assets;
     private final File filesDir;
     private final List<LibFile> library = new ArrayList<>();
@@ -113,9 +115,14 @@ public class DesktopHost {
             String method = parts[0];
             String target = parts[1];
             int length = 0;
+            String token = "";
             for (String line : lines) {
-                if (line.toLowerCase(Locale.US).startsWith("content-length:")) {
+                String lower = line.toLowerCase(Locale.US);
+                if (lower.startsWith("content-length:")) {
                     length = Integer.parseInt(line.substring(15).trim());
+                }
+                if (lower.startsWith("x-edgeloop-token:")) {
+                    token = line.substring(line.indexOf(':') + 1).trim();
                 }
             }
             byte[] body = in.readNBytes(Math.max(0, length));
@@ -127,7 +134,7 @@ public class DesktopHost {
                 query = target.substring(q + 1);
             }
             if (path.startsWith("/desktop-api/")) {
-                handleApi(socket, method, path, query, body);
+                handleApi(socket, method, path, query, body, token);
             } else {
                 serveAsset(socket, path);
             }
@@ -137,7 +144,13 @@ public class DesktopHost {
         }
     }
 
-    private void handleApi(Socket socket, String method, String path, String query, byte[] body) throws Exception {
+    private void handleApi(Socket socket, String method, String path, String query, byte[] body, String token) throws Exception {
+        String offered = token;
+        if (offered.isEmpty()) offered = queryValue(query, "hostToken");
+        if (!apiToken.equals(offered)) {
+            sendJson(socket, 403, new JSONObject().put("ok", false).put("error", "This request is not from EdgeLoop."));
+            return;
+        }
         JSONObject req = body.length == 0 ? new JSONObject() : new JSONObject(new String(body, StandardCharsets.UTF_8));
         if (path.equals("/desktop-api/status") && method.equals("GET")) {
             sendJson(socket, 200, status());

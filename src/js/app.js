@@ -7234,6 +7234,15 @@ function connectAgentControl(token) {
     openAgentControl(token);
 }
 
+// The desktop app is served from this computer. A phone cannot open that
+// address, and this host has no Share Control relay. The desktop page uses
+// the current site relay, and the copied link is the public controller page.
+function shareOrigin() {
+    const host = window.location.hostname;
+    if (host === '127.0.0.1' || host === 'localhost') return 'https://dev.edgeloop.app';
+    return window.location.origin;
+}
+
 function openAgentControl(token) {
     if (agentHttpToken !== token) return;
     let socket;
@@ -7271,7 +7280,7 @@ function openAgentControl(token) {
 
 function publishPeerRoom(peerId) {
     if (!agentLinkToken || !peerId) return;
-    fetch(`/api/room/${encodeURIComponent(peerId)}`, {
+    fetch(`${shareOrigin()}/api/room/${encodeURIComponent(peerId)}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token: agentLinkToken })
@@ -7306,7 +7315,7 @@ function openAgentHost(generation) {
     if (generation !== agentLinkGeneration || !agentLinkToken) return;
     let socket;
     try {
-        socket = new WebSocket(agentSocketUrl(window.location.origin, agentLinkToken));
+        socket = new WebSocket(agentSocketUrl(shareOrigin(), agentLinkToken));
     } catch (e) {
         retryAgentHost(generation);
         return;
@@ -7351,11 +7360,13 @@ function startAgentLink() {
     const generation = agentLinkGeneration;
     const token = mintAgentToken();
     agentLinkToken = token;
-    const link = agentHttpUrl(window.location.origin, token);
+    const origin = shareOrigin();
+    const link = agentHttpUrl(origin, token);
     const field = document.getElementById('agentShareUrl');
     if (field) field.value = link;
     const controller = document.getElementById('controlleeShareUrl');
-    if (controller) controller.value = `${window.location.origin}${window.location.pathname}?agent=${token}`;
+    const page = origin === window.location.origin ? window.location.pathname : '/';
+    if (controller) controller.value = `${origin}${page}?agent=${token}`;
     openAgentHost(generation);
 }
 

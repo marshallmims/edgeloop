@@ -16,11 +16,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { networkInterfaces, tmpdir } from 'node:os';
+import { homedir, networkInterfaces, tmpdir } from 'node:os';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { castMediaUrl } from '../src/js/desktop/cast.js';
-import { parseSmbLocation, childPath } from '../src/js/desktop/smb-path.js';
+import { parseSmbLocation, childPath, safeSharePath } from '../src/js/desktop/smb-path.js';
 import { matchLibrary, matchPlayingFile } from '../src/js/desktop/library.js';
 import { normalizeVlc } from '../src/js/player/sync-protocol.js';
 import { startTimestampServer, followTimestampServer, extrapolateClock } from './deo-link.mjs';
@@ -28,7 +28,8 @@ import { scanLibrary, fileInsideLibrary } from './library-scan.mjs';
 import { smbclientAvailable, listShare, fetchShareFile } from './smb-client.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const STATE_PATH = path.join(ROOT, 'desktop', 'desktop-state.json');
+const STATE_PATH = path.join(homedir(), '.config', 'edgeloop', 'desktop-state.json');
+const LEGACY_STATE_PATH = path.join(ROOT, 'desktop', 'desktop-state.json');
 const APP_PORT = 17321;
 const MEDIA_PORT = 17322;
 const CLOCK_PORT = 23554;
@@ -73,7 +74,7 @@ function contentType(filePath) {
     return TYPES[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
 }
 
-function serveRange(req, res, filePath) {
+function serveRange(req, res, filePath, cors = false) {
     let stat;
     try { stat = fs.statSync(filePath); } catch (e) {
         res.writeHead(404);
@@ -90,9 +91,9 @@ function serveRange(req, res, filePath) {
     const headers = {
         'Accept-Ranges': 'bytes',
         'Content-Type': type,
-        'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'no-store'
     };
+    if (cors) headers['Access-Control-Allow-Origin'] = '*';
         const range = req.headers.range;
         if (range) {
             const match = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -166,6 +167,7 @@ function readState(file = STATE_PATH) {
         const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
         return raw && typeof raw === 'object' ? raw : {};
     } catch (e) {
+        if (file === STATE_PATH) return readState(LEGACY_STATE_PATH);
         return {};
     }
 }
@@ -173,8 +175,37 @@ function readState(file = STATE_PATH) {
 function writeState(next, file = STATE_PATH) {
     try {
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, JSON.stringify(next, null, 2));
+        fs.writeFileSync(file, JSON.stringify(next, null, 2), { mode: 0o600 });
     } catch (e) {}
+}
+
+function clockFileName(value) {
+    const text = String(value || '').trim();
+    if (!text) return '';
+    try {
+        if (/^https?:\/\//i.test(text)) {
+            const url = new URL(text);
+            const parts = url.pathname.split('/').filter(Boolean);
+            return decodeURIComponent(parts.pop() || '');
+        }
+    } catch (e) {}
+    const clean = text.split('?')[0].replace(/\\/g, '/');
+    const cut = clean.lastIndexOf('/');
+    return cut >= 0 ? clean.slice(cut + 1) : clean;
+}
+
+function allowedLocalCaller(req) {
+    const port = req.socket.localPort;
+    const host = String(req.headers.host || '').toLowerCase();
+    if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return false;
+    const origin = req.headers.origin;
+    if (!origin) return true;
+    return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
+}
+
+function safeDownloadName(name) {
+    const base = path.basename(String(name || 'file')).replace(/[^\w.\- ()[\]]+/g, '_');
+    return base || 'file';
 }
 
 export async function startDesktopHost({
@@ -339,7 +370,7 @@ export async function startDesktopHost({
                 const clock = currentClock();
                 if (!clock) return;
                 deoServer.setState({
-                    path: clock.path,
+                    path: clockFileName(clock.path),
                     duration: clock.duration,
                     currentTime: clock.currentTime,
                     playbackSpeed: clock.playbackSpeed,
@@ -469,7 +500,7 @@ export async function startDesktopHost({
                 const body = await readJson(req);
                 if (deoServer && !currentClock()) {
                     deoServer.setState({
-                        path: body.path,
+                        path: clockFileName(body.path),
                         duration: Number(body.duration) || 0,
                         currentTime: Number(body.currentTime) || 0,
                         playbackSpeed: Number(body.playbackSpeed) || 1,
@@ -505,7 +536,12 @@ export async function startDesktopHost({
                     sendJson(res, 404, { ok: false, error: 'Open the share again.' });
                     return;
                 }
-                const next = { ...saved, path: String(body.path ?? saved.path ?? '') };
+                const checked = safeSharePath(body.path ?? saved.path ?? '');
+                if (!checked.ok) {
+                    sendJson(res, 400, { ok: false, error: checked.error });
+                    return;
+                }
+                const next = { ...saved, path: checked.path };
                 const entries = await listShare(next);
                 sessions.set(body.id, next);
                 sendJson(res, 200, { ok: true, path: next.path, display: `smb://${next.host}/${next.share}${next.path ? `/${next.path}` : ''}`, entries });
@@ -518,14 +554,19 @@ export async function startDesktopHost({
                     sendJson(res, 404, { ok: false, error: 'Open the share again.' });
                     return;
                 }
-                const stepped = childPath({ ...saved, path: String(body.folder || '') }, body.name);
+                const folder = safeSharePath(body.folder || '');
+                if (!folder.ok) {
+                    sendJson(res, 400, { ok: false, error: folder.error });
+                    return;
+                }
+                const stepped = childPath({ ...saved, path: folder.path }, body.name);
                 if (!stepped.ok) {
                     sendJson(res, 400, { ok: false, error: stepped.error });
                     return;
                 }
                 const dir = await mkdtemp(path.join(tmpdir(), 'edgeloop-smb-video-'));
                 temps.push(dir);
-                const dest = path.join(dir, path.basename(String(body.name)));
+                const dest = path.join(dir, safeDownloadName(body.name));
                 await fetchShareFile({ ...saved, path: stepped.location.path }, dest);
                 const token = randomBytes(16).toString('hex');
                 media.set(token, dest);
@@ -549,7 +590,12 @@ export async function startDesktopHost({
                     sendJson(res, 404, { ok: false, error: 'Open the share again.' });
                     return;
                 }
-                const stepped = childPath({ ...saved, path: String(body.folder || '') }, body.name);
+                const folder = safeSharePath(body.folder || '');
+                if (!folder.ok) {
+                    sendJson(res, 400, { ok: false, error: folder.error });
+                    return;
+                }
+                const stepped = childPath({ ...saved, path: folder.path }, body.name);
                 if (!stepped.ok) {
                     sendJson(res, 400, { ok: false, error: stepped.error });
                     return;
@@ -592,13 +638,23 @@ export async function startDesktopHost({
             res.end();
             return;
         }
-        serveRange(req, res, filePath);
+        serveRange(req, res, filePath, true);
     });
 
     const appServer = http.createServer((req, res) => {
         const url = new URL(req.url, 'http://127.0.0.1');
+        if (!allowedLocalCaller(req)) {
+            res.writeHead(403);
+            res.end();
+            return;
+        }
         if (url.pathname.startsWith('/desktop-api/')) {
             handleApi(req, res, url);
+            return;
+        }
+        if (/(^|\/)desktop-state\.json$/i.test(url.pathname) || /(^|\/)app-state\.json$/i.test(url.pathname)) {
+            res.writeHead(404);
+            res.end();
             return;
         }
         let filePath = insideRoot(root, url.pathname);
