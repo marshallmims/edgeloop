@@ -4,7 +4,7 @@ EdgeLoop is an open-source, client-side biofeedback edging engine that links Blu
 
 ## Try the desktop app
 
-The desktop-alpha release has three test builds. None of them need Node.js installed.
+The desktop-alpha release has three test builds. None of them need Node.js installed. That release is updated when `desktop-alpha` changes: https://github.com/marshallmims/edgeloop/releases/tag/desktop-alpha.1
 
 - Windows: unzip `EdgeLoop-Desktop-Windows.zip` and double-click `EdgeLoop.exe`.
 - Linux: run `EdgeLoop-Desktop-Linux-x86_64.AppImage`.

@@ -1,6 +1,8 @@
 EdgeLoop Desktop test builds
 
 These builds already include what they need. You do not install Node.js.
+The download page is https://github.com/marshallmims/edgeloop/releases/tag/desktop-alpha.1
+That page is updated when desktop-alpha changes.
 
 Windows
 1. Download EdgeLoop-Desktop-Windows.zip from the desktop-alpha release.
