@@ -2,7 +2,7 @@ import { describe, it, after } from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
 import path from 'node:path';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { startDesktopHost } from './host.mjs';
 import { followTimestampServer } from './deo-link.mjs';
@@ -33,6 +33,10 @@ describe('desktop host', () => {
         const shellHtml = await shell.text();
         assert.match(shellHtml, /id="shellNav"/);
         assert.match(shellHtml, /get\('shell'\) === '1'/);
+        const launcher = readFileSync(new URL('../Start EdgeLoop Desktop.bat', import.meta.url), 'utf8');
+        assert.match(launcher, /desktop\\host\.mjs/);
+        const startHere = readFileSync(new URL('../START-HERE.txt', import.meta.url), 'utf8');
+        assert.match(startHere, /Start EdgeLoop Desktop\.bat/);
     });
 
     it('serves a video with a range, at an address that ends in the file name', async () => {

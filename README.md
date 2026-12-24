@@ -2,6 +2,10 @@
 
 EdgeLoop is an open-source, client-side biofeedback edging engine that links Bluetooth heart rate monitors to teledildonic hardware, automatically modulating stimulation in real time to keep you balanced right on the edge.
 
+## Try the desktop app
+
+On Windows, install Node.js 22 or newer, unzip this folder, and double-click **Start EdgeLoop Desktop.bat**. Leave that window open. Chrome or Edge opens EdgeLoop 2.0. The short steps, including HereSphere, are in [START-HERE.txt](START-HERE.txt).
+
 ---
 
 ## Why I Built EdgeLoop

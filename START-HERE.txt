@@ -1,0 +1,27 @@
+EdgeLoop Desktop — try it on this computer
+
+1. Install Node.js 22 or newer from https://nodejs.org
+   Choose the LTS installer. Leave the defaults.
+
+2. Unzip this folder somewhere easy, such as the Desktop.
+
+3. Double-click "Start EdgeLoop Desktop.bat"
+   Leave the black window open. Chrome or Edge should open EdgeLoop 2.0.
+
+4. Use Chrome or Microsoft Edge. Those are the browsers that can talk to
+   Bluetooth heart-rate monitors and USB toys.
+
+5. To follow HereSphere:
+   - Put your videos and scripts in one folder.
+     Movie.mp4 goes with Movie.funscript and Movie.v0.funscript.
+   - In HereSphere, turn on the timestamp server and note the headset IP.
+   - In EdgeLoop, open the Library tab.
+   - Enter the folder path, for example D:\Videos, and press Use folder.
+   - Enter the headset IP, leave the port at 23554, and press Follow.
+   - Play a video in HereSphere. The matching scripts should load.
+   - Connect a heart-rate monitor and a toy, then start the session.
+
+If Windows Firewall asks about Node.js, allow it on private networks.
+
+The website, edgeloop.app, is a different program. This folder is the
+desktop app you run on this computer.

@@ -4,13 +4,13 @@ This is the full application, and it is its own project. The version is tentativ
 
 Its base is the current `dev` line, including that build's player, device row, and session panels. That site, and edgeloop.app, stay the one-page cockpit. They never load this application, and 2.0 is not their version. This application shows 2.0 once it is open.
 
-Open it with:
+On Windows, double-click **Start EdgeLoop Desktop.bat** in the main folder. The short steps are in [START-HERE.txt](../START-HERE.txt). Node.js 22 or newer is required.
+
+You can also open it with:
 
 ```bash
 npm run desktop
 ```
-
-On Windows you can also double-click `desktop\start.bat`. Node.js 22 or newer is required.
 
 That serves the repository on `http://127.0.0.1:17321/?shell=1#/loop` and prints the address. The same files, without `?shell=1`, are the website layout.
 

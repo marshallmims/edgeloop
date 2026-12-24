@@ -18,6 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 import { castMediaUrl } from '../src/js/desktop/cast.js';
 import { parseSmbLocation, childPath } from '../src/js/desktop/smb-path.js';
 import { matchLibrary, matchPlayingFile } from '../src/js/desktop/library.js';
@@ -673,15 +674,38 @@ function closeServer(server) {
     return new Promise((resolve) => server.close(() => resolve()));
 }
 
+function openPage(url) {
+    if (process.env.EDGELOOP_NO_OPEN === '1') return;
+    const command = process.platform === 'win32' ? 'cmd' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+    const args = process.platform === 'win32' ? ['/c', 'start', '', url] : [url];
+    try {
+        const child = spawn(command, args, { stdio: 'ignore', detached: true });
+        child.unref();
+    } catch (e) {}
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-    const host = await startDesktopHost({
-        appPort: APP_PORT,
-        mediaPort: MEDIA_PORT,
-        clockPort: CLOCK_PORT,
-        hostClock: true
-    });
+    let host;
+    try {
+        host = await startDesktopHost({
+            appPort: APP_PORT,
+            mediaPort: MEDIA_PORT,
+            clockPort: CLOCK_PORT,
+            hostClock: true
+        });
+    } catch (err) {
+        if (err && err.code === 'EADDRINUSE') {
+            const url = `http://127.0.0.1:${APP_PORT}/?shell=1#/loop`;
+            console.log('EdgeLoop desktop is already running.');
+            console.log(url);
+            openPage(url);
+            process.exit(0);
+        }
+        throw err;
+    }
     console.log(`EdgeLoop desktop  ${host.url}`);
+    console.log('Leave this window open while you play.');
     console.log('The site is unchanged. This window is the paged shell only.');
     if (host.clockPort) {
         console.log(`Timestamp server  ${host.lanHost}:${host.clockPort}`);
@@ -690,4 +714,5 @@ if (isMain) {
     } else {
         console.log('Timestamp server did not start. Port 23554 may already be in use.');
     }
+    openPage(host.url);
 }
