@@ -43,6 +43,8 @@ import {
     oracleTiming,
     rollOracleFate,
     tickEdgeTraining,
+    trainCompletion,
+    describeEdgeTraining,
     clampTrainHoldSeconds,
     clampTrainEdges,
     survivalDrive,
@@ -66,8 +68,9 @@ import { applySettingSchema } from './settings-schema.js';
 import { createWriteCoalescer } from './write-coalescer.js';
 import { planBannerUpdate, canClearBanner, hiddenBannerState, BANNER_OWNER_ANY } from './alert-banner.js';
 import { pushSample, buildFunscripts, toFunscript } from './funscript.js';
-import { isDevTelemetryHost, createSessionLog, buildSessionExport, pauseReasonFromSource } from './session-telemetry.js';
+import { createSessionLog, buildSessionExport, pauseReasonFromSource } from './session-telemetry.js';
 import { formatLiveHr } from './hr-readout.js';
+import { FOCUS_LOST_TEXT, pageIsInFront } from './page-focus.js';
 import { drawTelemetryChart, shouldDrawPullbackLine, watchChartResize } from './chart.js';
 import { connectBleHeartRate, disconnectBle, isBleConnected, isBleReconnecting, bindBlePageLifecycle } from './hardware/ble.js';
 import { describeBluetoothSupport, describeBleError, linuxDesktop, CHROME_BLUETOOTH_FLAG } from './hardware/ble-protocol.js';
@@ -82,6 +85,7 @@ import {
     controlLabel,
     controlsForKind,
     decayFrame,
+    DEFAULT_PATTERN_MS,
     frameFromPattern,
     frameIsStopped,
     loopFromTracks,
@@ -89,9 +93,12 @@ import {
     orderStroke,
     touchRelease,
     MANUAL_LINK_MS,
+    MAX_DRAWN_POINTS,
     parseDeviceId,
     PATTERN_CHOICES,
-    peaksFromValues
+    patternPreview,
+    peaksFromValues,
+    sanitizeCustomLoops
 } from './manual-control.js';
 import { APP_VERSION, parseChangelog, GITHUB_CHANGELOG_URL, GITHUB_RELEASES_URL } from './version.js';
 import {
@@ -175,8 +182,11 @@ import {
     sendPeerCommand,
     pruneStalePeers,
     getPeerCounts,
-    peerLibraryAvailable
+    peerLibraryAvailable,
+    getShareLinkTrace,
+    routeHostCommand
 } from './webrtc.js';
+import { agentControlSocketUrl, agentDocument, agentHttpUrl, agentSocketUrl, buildAgentState, isAgentToken, mintAgentToken } from './agent-api.js';
 import {
     cancelSpeech,
     speakNow,
@@ -314,13 +324,13 @@ let funscriptSessionStart = 0;
 const urlParams = new URLSearchParams(window.location.search);
 const partnerRoom = urlParams.get('partner');
 const viewerRoom = urlParams.get('group_sub');
-// ?partner= opens a remote CONTROLLER (transport, orgasm and mode commands);
-// ?group_sub= opens a read-only VIEWER. Both render the host's telemetry and
-// run no engine, watchdog or hardware of their own.
-export const isRemoteController = Boolean(partnerRoom);
+const agentRoom = isAgentToken(urlParams.get('agent') || '') ? urlParams.get('agent') : '';
+// ?agent= is the controller link phones can open. It talks to this site
+// instead of the PeerJS room, which Android often cannot find.
+// ?partner= is the older controller link. ?group_sub= is a read-only viewer.
+export const isRemoteController = Boolean(agentRoom || partnerRoom);
 export const isRemoteViewer = !isRemoteController && Boolean(viewerRoom);
 const isRemotePage = isRemoteController || isRemoteViewer;
-const devTelemetry = !isRemotePage && isDevTelemetryHost(typeof location !== 'undefined' ? location.hostname : '');
 const SESSION_LOG_KEY = 'edgeloop_session_log';
 const sessionLog = createSessionLog();
 let sessionLogOptIn = safeParse(SESSION_LOG_KEY, false) === true;
@@ -328,8 +338,10 @@ let sessionLogOptIn = safeParse(SESSION_LOG_KEY, false) === true;
 // a partner's pause from the button on this page.
 let pendingPauseReason = '';
 
+// Off until the person running the session turns it on. A remote page does
+// not record: it is watching someone else's session.
 function sessionLogWanted() {
-    return devTelemetry && sessionLogOptIn;
+    return !isRemotePage && sessionLogOptIn;
 }
 let player = null;
 let secondaryTrack = null;
@@ -517,7 +529,7 @@ function triggerDisconnectAlert(message, source = 'device') {
 
 // Pause a RUNNING or RAMPDOWN session, remembering which one so RESUME goes
 // back into the rampdown where it left off. Motors are stopped immediately.
-// `source` is the pause reason stored in the dev session log.
+// `source` is the pause reason stored in the session log.
 // Returns false when there was nothing to pause.
 function pauseSession(voiceText = 'Paused.', source = 'button') {
     if (state.sessionStatus !== 'RUNNING' && state.sessionStatus !== 'RAMPDOWN') return false;
@@ -534,6 +546,8 @@ function pauseSession(voiceText = 'Paused.', source = 'button') {
     renderTransport('PAUSED');
     clearMicBoost(state);
     dispatchHardware(0, 0, 0, 100, true);
+    paintChannelReadout(0, 0, state.strokeMin || 0, state.strokeMax || 100);
+    holdCommandAtZero();
     if (player && player.isPlaying()) player.pause();
     if (voiceText) cueVoice('paused');
     captureSessionLog();
@@ -835,13 +849,14 @@ function pulseIsLive(now = Date.now()) {
 // remote command can never bypass what the button shows: resuming on a
 // frozen heart rate would drive the toys for a full tick (or the whole
 // signal-loss timeout) before the watchdog re-paused.
-function transportWaitingReason(now = Date.now()) {
+function transportWaitingReason(now = Date.now(), { allowWithoutHr = false } = {}) {
     const { hrReady, toyReady } = hardwareReadiness();
+    const skipHr = allowWithoutHr && sharingControl;
     if (!hrReady && !toyReady) return "WAITING FOR HR SENSOR & TOY";
-    if (!hrReady) return "WAITING FOR HR SENSOR";
+    if (!hrReady && !skipHr) return "WAITING FOR HR SENSOR";
     if (!toyReady) return "WAITING FOR TOY CONNECTION";
-    if (state.sessionStatus === 'PAUSED' && state.hrSignalPaused) return "WAITING FOR PULSE";
-    if (!pulseIsFresh(now)) return "WAITING FOR PULSE";
+    if (!skipHr && state.sessionStatus === 'PAUSED' && state.hrSignalPaused) return "WAITING FOR PULSE";
+    if (!skipHr && !pulseIsFresh(now)) return "WAITING FOR PULSE";
     if ((state.activeMode === 'script' || state.teaseMode === 'script') && !scriptFeed?.hasTrack()) return 'WAITING FOR A SCRIPT';
     const externalClock = player && typeof player.usingExternalClock === 'function' && player.usingExternalClock();
     if ((state.activeMode === 'script' || state.teaseMode === 'script') && !externalClock) {
@@ -861,6 +876,47 @@ function renderPlayerHardwareNotice() {
     el.classList.toggle('hidden', !text);
 }
 
+// Share Control only. A person on the other side can tell when someone is
+// close, so the session may run with toys and no heart-rate monitor. Solo
+// still waits for a sensor. The engine does not invent a pulse: with no
+// monitor the toys move only when the controller moves them.
+let shareWithoutHr = false;
+
+function offerStartWithoutHr() {
+    const idle = state.sessionStatus === 'IDLE' || state.sessionStatus === 'PAUSED';
+    if (!idle) return false;
+    if (isRemoteController) return Boolean(state.remoteToyReady && !state.remoteHostReady && !remoteLinkLost);
+    if (!sharingControl || isRemotePage) return false;
+    const { hrReady, toyReady } = hardwareReadiness();
+    return Boolean(toyReady && !hrReady);
+}
+
+function renderStartWithoutHr() {
+    renderTransport(state.sessionStatus === 'PAUSED' ? 'PAUSED' : 'IDLE');
+    if (state.sessionStatus === 'IDLE' && playPauseText) playPauseText.textContent = 'Start without HR sensor';
+}
+
+async function startShareWithoutHr() {
+    if (isRemotePage || !sharingControl) return;
+    if (state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN') return;
+    if (!hardwareReadiness().toyReady) return;
+    shareWithoutHr = true;
+    if (handyBeatSyncWanted()) {
+        const ready = await handyHsp.prepare(handyHspWindow());
+        if (!ready.ok) {
+            shareWithoutHr = false;
+            triggerDisconnectAlert(ready.reason || 'Beat sync could not start. Switch it off to play the script as a rhythm.', 'beat-sync');
+            checkReadiness();
+            return;
+        }
+    }
+    const started = startOrResumeSession({ allowWithoutHr: true });
+    if (!started) shareWithoutHr = false;
+    checkReadiness();
+    syncTelemetry();
+    updateEngine();
+}
+
 function checkReadiness() {
     if (!playPauseBtn) {
         renderPlayerHardwareNotice();
@@ -873,6 +929,7 @@ function checkReadiness() {
         // A remote page has no hardware of its own: it mirrors the host's
         // state; a controller sends commands, a viewer can only watch.
         if (remoteLinkLost) renderTransportWaiting("HOST LINK LOST");
+        else if (offerStartWithoutHr()) renderStartWithoutHr();
         else if (active || state.remoteHostReady) renderTransport(state.sessionStatus);
         else renderTransportWaiting("WAITING FOR HOST HARDWARE");
         if (isRemoteViewer) {
@@ -892,9 +949,12 @@ function checkReadiness() {
 
     // IDLE and PAUSED alike: START / RESUME need a pulse source with a fresh
     // valid reading and a toy.
-    const reason = transportWaitingReason();
-    if (reason) renderTransportWaiting(reason);
-    else renderTransport(state.sessionStatus === 'PAUSED' ? 'PAUSED' : 'IDLE');
+    if (offerStartWithoutHr()) renderStartWithoutHr();
+    else {
+        const reason = transportWaitingReason();
+        if (reason) renderTransportWaiting(reason);
+        else renderTransport(state.sessionStatus === 'PAUSED' ? 'PAUSED' : 'IDLE');
+    }
     renderPlayerHardwareNotice();
 }
 
@@ -923,7 +983,7 @@ intensitySlider?.addEventListener('input', (e) => {
     state.intensityValue = val;
     paintIntensity(val);
     if (isRemoteController) {
-        sendPeerCommand({ type: 'INTENSITY', value: val });
+        sendControllerCommand({ type: 'INTENSITY', value: val });
         return;
     }
     if (isRemoteViewer) return;
@@ -954,7 +1014,7 @@ function sendSpeedWindow() {
     let slowest = clampSpeedBound(document.getElementById('speedSlowestInput')?.value, 0);
     let fastest = clampSpeedBound(document.getElementById('speedFastestInput')?.value, 100);
     if (slowest > fastest) fastest = slowest;
-    sendPeerCommand({ type: 'SPEED_WINDOW', slowest, fastest });
+    sendControllerCommand({ type: 'SPEED_WINDOW', slowest, fastest });
 }
 
 document.getElementById('speedSlowestInput')?.addEventListener('change', () => {
@@ -1288,6 +1348,10 @@ function updateEngine() {
         activeMode: resolveEngineMode(state.activeMode),
         sessionStatus: state.sessionStatus,
         rampdownSecondsLeft: state.rampdownSecondsLeft,
+        landingFromPrimary: state.landingFromPrimary,
+        landingFromSecondary: state.landingFromSecondary,
+        landingFromStrokeMin: state.landingFromStrokeMin,
+        landingFromStrokeMax: state.landingFromStrokeMax,
         isEdged: state.isEdged,
         orgasmMode: state.orgasmMode,
         orgasmBoost: state.orgasmMode ? state.orgasmBoost : 0,
@@ -1335,7 +1399,9 @@ function updateEngine() {
     }
     let sentPrimary = result.primaryPercent;
     let climaxK = 0;
-    const climaxLive = state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN';
+    // A video climax mark must not lift a Soft Landing. The landing is a
+    // one-way decay; feeling better, or a mark in the file, does not speed it up.
+    const climaxLive = state.sessionStatus === 'RUNNING';
     const climaxMarks = typeof player?.climaxMarks === 'function' ? player.climaxMarks() : loadedClimaxMarks;
     if (climaxLive && climaxMarks.length > 0) {
         const peakMs = clampClimaxSeconds(advancedSettings.scriptClimaxSeconds) * 1000;
@@ -1395,10 +1461,13 @@ function updateEngine() {
     const prostateBar = document.getElementById('prostateBar');
     const strokeBadge = document.getElementById('strokeRangeBadge');
 
-    if (strokerVal) strokerVal.textContent = `${result.primaryPercent}%`;
-    if (strokerBar) strokerBar.style.width = `${result.primaryPercent}%`;
-    if (prostateVal) prostateVal.textContent = `${result.secondaryPercent}%`;
-    if (prostateBar) prostateBar.style.width = `${result.secondaryPercent}%`;
+    const motionLive = state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN';
+    const viewPrimary = motionLive ? result.primaryPercent : 0;
+    const viewSecondary = motionLive ? result.secondaryPercent : 0;
+    if (strokerVal) strokerVal.textContent = `${viewPrimary}%`;
+    if (strokerBar) strokerBar.style.width = `${viewPrimary}%`;
+    if (prostateVal) prostateVal.textContent = `${viewSecondary}%`;
+    if (prostateBar) prostateBar.style.width = `${viewSecondary}%`;
     if (strokeBadge) strokeBadge.textContent = `Zone: ${result.strokeMinPercent}-${result.strokeMaxPercent}%`;
 
     // The banner names what each channel was really sent this tick, and is
@@ -1453,13 +1522,15 @@ function updateEngine() {
         }
         if (state.scriptExpand > 1) secondary = Math.min(100, Math.round(secondary * state.scriptExpand));
     }
-    state.strokerSpeed = sentPrimary;
-    state.prostateSpeed = secondary;
-    if (strokerVal) strokerVal.textContent = `${sentPrimary}%`;
-    if (strokerBar) strokerBar.style.width = `${sentPrimary}%`;
-    if (prostateVal) prostateVal.textContent = `${secondary}%`;
-    if (prostateBar) prostateBar.style.width = `${secondary}%`;
-    dispatchHardware(sentPrimary, secondary, result.strokeMinPercent, result.strokeMaxPercent);
+    const motionStill = state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN';
+    const noPulse = shareWithoutHr && !isBleConnected() && !state.simEngaged;
+    state.strokerSpeed = motionStill && !noPulse ? sentPrimary : 0;
+    state.prostateSpeed = motionStill && !noPulse ? secondary : 0;
+    if (strokerVal) strokerVal.textContent = `${state.strokerSpeed}%`;
+    if (strokerBar) strokerBar.style.width = `${state.strokerSpeed}%`;
+    if (prostateVal) prostateVal.textContent = `${state.prostateSpeed}%`;
+    if (prostateBar) prostateBar.style.width = `${state.prostateSpeed}%`;
+    dispatchHardware(state.strokerSpeed, state.prostateSpeed, result.strokeMinPercent, result.strokeMaxPercent);
     paintPlayerHud();
 }
 
@@ -1544,8 +1615,14 @@ let deviceCatalog = [];
 let lastEngineInput = null;
 const deviceStyles = new Map();
 
+// Set when the host presses Stop. A loop refresh must not start the toys
+// again. The next real finger command clears it. Idle, with no heart-rate
+// monitor, is still allowed to drive: that is Share Control by hand.
+let manualHostHold = false;
+
 function manualSessionLive() {
-    return state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN';
+    if (manualHostHold) return false;
+    return state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN' || state.sessionStatus === 'IDLE';
 }
 
 function clearManualTimers() {
@@ -1688,11 +1765,163 @@ function queueHandyManual(speed, strokeMin, strokeMax, urgent) {
     }
 }
 
+const commandTrace = [];
+let commandNotedAt = 0;
+let commandPaintRaf = 0;
+const COMMAND_SAMPLE_MS = 40;
+const COMMAND_WINDOW_MS = 8000;
+const COMMAND_TRACE_MAX = 240;
+const COMMAND_COLORS = ['#c084fc', '#fb7185', '#34d399', '#fbbf24', '#38bdf8', '#f472b6'];
+const COMMAND_CHART_KEY = 'edgeloop_command_chart_hidden';
+let commandChartHidden = safeParse(COMMAND_CHART_KEY, false) === true;
+
+function commandValue(output) {
+    if (Number.isFinite(Number(output.position))) return Math.round(Number(output.position));
+    if (Number.isFinite(Number(output.level))) return Math.round(Number(output.level));
+    return Math.round(Number(output.speed) || 0);
+}
+
+function noteCommandFrame(frame) {
+    if (isRemotePage || !sharingControl) return;
+    const devices = frame && Array.isArray(frame.devices) ? frame.devices : [];
+    const now = Date.now();
+    if (commandNotedAt && now - commandNotedAt < COMMAND_SAMPLE_MS) return;
+    commandNotedAt = now;
+    const lines = [];
+    for (const output of devices) {
+        if (!output || !output.id) continue;
+        const info = deviceCatalog.find((item) => item.id === output.id);
+        const name = shortToyName((info && info.name) || `Toy ${lines.length + 1}`).slice(0, 24);
+        if (!name) continue;
+        lines.push({ name, v: Math.max(0, Math.min(100, commandValue(output))) });
+        if (lines.length >= 6) break;
+    }
+    commandTrace.push({ t: now, lines });
+    const cutoff = now - COMMAND_WINDOW_MS;
+    while (commandTrace.length > COMMAND_TRACE_MAX || (commandTrace.length && commandTrace[0].t < cutoff)) commandTrace.shift();
+    ensureCommandPaint();
+}
+
+function paintCommandChart() {
+    const canvas = document.getElementById('commandChart');
+    const label = document.getElementById('commandChartLabel');
+    const toggle = document.getElementById('commandChartToggle');
+    const show = Boolean(sharingControl && commandTrace.length);
+    const open = show && !commandChartHidden;
+    canvas?.classList.toggle('hidden', !open);
+    label?.classList.toggle('hidden', !open);
+    toggle?.classList.toggle('hidden', !show);
+    if (toggle) toggle.textContent = commandChartHidden ? 'Show controller' : 'Hide controller';
+    if (!canvas || !open) return;
+    const width = canvas.clientWidth || 280;
+    const height = canvas.clientHeight || 64;
+    const dpr = window.devicePixelRatio || 1;
+    const pxW = Math.max(1, Math.floor(width * dpr));
+    const pxH = Math.max(1, Math.floor(height * dpr));
+    if (canvas.width !== pxW || canvas.height !== pxH) {
+        canvas.width = pxW;
+        canvas.height = pxH;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const now = Date.now();
+    const windowMs = COMMAND_WINDOW_MS;
+    const start = now - windowMs;
+    const yOf = (value) => 4 + (1 - Math.max(0, Math.min(100, value)) / 100) * (height - 8);
+    const xOf = (t) => ((t - start) / windowMs) * width;
+    const names = [];
+    for (const sample of commandTrace) {
+        for (const line of sample.lines) {
+            if (!names.includes(line.name)) names.push(line.name);
+        }
+    }
+    names.forEach((name, index) => {
+        ctx.strokeStyle = COMMAND_COLORS[index % COMMAND_COLORS.length];
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        let drawing = false;
+        for (const sample of commandTrace) {
+            const line = sample.lines.find((item) => item.name === name);
+            if (!line) continue;
+            const x = xOf(sample.t);
+            const y = yOf(line.v);
+            if (!drawing) {
+                ctx.moveTo(x, y);
+                drawing = true;
+            } else ctx.lineTo(x, y);
+        }
+        const last = [...commandTrace].reverse().find((sample) => sample.lines.some((item) => item.name === name));
+        const lastLine = last && last.lines.find((item) => item.name === name);
+        if (lastLine) ctx.lineTo(width, yOf(lastLine.v));
+        ctx.stroke();
+    });
+    if (label) {
+        const parts = [document.createTextNode('Controller: ')];
+        names.forEach((name, index) => {
+            const tag = document.createElement('span');
+            tag.className = 'font-bold';
+            tag.style.color = COMMAND_COLORS[index % COMMAND_COLORS.length];
+            tag.textContent = name;
+            if (index) parts.push(document.createTextNode(', '));
+            parts.push(tag);
+        });
+        parts.push(document.createTextNode('. 0 is off, 100 is full. This is the command, not proof the toy moved.'));
+        label.replaceChildren(...parts);
+    }
+}
+
+function holdCommandAtZero() {
+    if (isRemotePage || !sharingControl || !commandTrace.length) return;
+    const last = commandTrace[commandTrace.length - 1];
+    if (!last.lines.length || last.lines.every((line) => line.v === 0)) return;
+    commandNotedAt = Date.now();
+    commandTrace.push({
+        t: commandNotedAt,
+        lines: last.lines.map((line) => ({ name: line.name, v: 0 }))
+    });
+    const cutoff = commandNotedAt - COMMAND_WINDOW_MS;
+    while (commandTrace.length > COMMAND_TRACE_MAX || (commandTrace.length && commandTrace[0].t < cutoff)) commandTrace.shift();
+    ensureCommandPaint();
+}
+
+function stopCommandPaint() {
+    if (commandPaintRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(commandPaintRaf);
+    commandPaintRaf = 0;
+}
+
+function ensureCommandPaint() {
+    if (!sharingControl || commandChartHidden || !commandTrace.length) {
+        paintCommandChart();
+        return;
+    }
+    if (commandPaintRaf || typeof requestAnimationFrame !== 'function') {
+        paintCommandChart();
+        return;
+    }
+    const tick = () => {
+        if (!sharingControl || commandChartHidden || !commandTrace.length) {
+            commandPaintRaf = 0;
+            paintCommandChart();
+            return;
+        }
+        paintCommandChart();
+        commandPaintRaf = requestAnimationFrame(tick);
+    };
+    commandPaintRaf = requestAnimationFrame(tick);
+}
+
 function applyManualHardware(frame, { urgent = false } = {}) {
     const devices = frame && Array.isArray(frame.devices) ? frame.devices : [];
+    if (!manualSessionLive()) {
+        paintChannelReadout(0, 0, state.strokeMin || 0, state.strokeMax || 100);
+        holdCommandAtZero();
+        return;
+    }
+    noteCommandFrame(frame);
     const summary = summarizeManual(devices);
     paintChannelReadout(summary.primary, summary.secondary, summary.strokeMin, summary.strokeMax);
-    if (!manualSessionLive()) return;
     const env = normalizeEnvelope(advancedSettings.handyHwMin, advancedSettings.handyHwMax);
     const stopped = urgent || frameIsStopped({ devices });
     const plan = manualPlan();
@@ -1950,6 +2179,7 @@ function handleManualCommand(cmd) {
     }
     if (cmd.type === 'MANUAL_ARM') {
         if (!acceptManualCommand(cmd)) return;
+        manualHostHold = false;
         syncTelemetry();
         return;
     }
@@ -1966,6 +2196,7 @@ function handleManualCommand(cmd) {
     }
     if (!manualLatch && !acceptManualCommand(cmd)) return;
     if (manualLatch && !acceptEpoch(manualLatch.epoch, cmd.epoch)) return;
+    manualHostHold = false;
     manualLatch.epoch = cmd.epoch;
     if (cmd.type === 'MANUAL_PATTERN') {
         const now = Date.now();
@@ -2160,6 +2391,7 @@ function updateGameNotice() {
         trainEdgesDone: state.trainEdgesDone,
         trainHoldGoal: advancedSettings.trainHoldSeconds,
         trainEdgesGoal: advancedSettings.trainEdges,
+        endgameType: state.endgameType,
         survivalSpeedFloor: state.survivalSpeedFloor,
         survivalOverdrive: state.survivalOverdrive,
         calibrationPass: state.calibrationPass,
@@ -2181,16 +2413,19 @@ function updateGameNotice() {
 function renderCameEarlyButton() {
     const label = document.getElementById('cameEarlyLabel');
     if (!cameEarlyBtn || !label) return;
-    const finishing = !isRemotePage && (state.activeMode === 'survival' || state.activeMode === 'calibrate');
+    const trainingFinish = !isRemotePage && state.activeMode === 'edgetrain' && state.trainState === 'finish';
+    const finishing = !isRemotePage && (state.activeMode === 'survival' || state.activeMode === 'calibrate' || trainingFinish);
     const calibrating = state.activeMode === 'calibrate';
     label.textContent = finishing ? 'Finished me' : 'Came Early';
     cameEarlyBtn.title = calibrating
         ? (state.calibrationPass === 'dual'
             ? 'Both toys finished you. This heart rate becomes your dual-stim max.'
             : 'The primary toy finished you. This heart rate becomes your single-stim max.')
-        : finishing
-            ? 'Survival finished you. This ends the run. Your Climax HR stays as typed.'
-            : 'Log accidental release so local learning engine tightens limits next time.';
+        : trainingFinish
+            ? 'The holds are done. Finished me eases the toys down and ends the session.'
+            : finishing
+                ? 'Survival finished you. This ends the run. Your Climax HR stays as typed.'
+                : 'Log accidental release so local learning engine tightens limits next time.';
     cameEarlyBtn.classList.toggle('bg-rose-950/60', finishing);
     cameEarlyBtn.classList.toggle('hover:bg-rose-900', finishing);
     cameEarlyBtn.classList.toggle('border-rose-800', finishing);
@@ -2297,6 +2532,10 @@ function resetSessionCounters() {
     state.orgasmBoost = 0;
     clearMicBoost(state);
     state.rampdownSecondsLeft = 45;
+    state.landingFromPrimary = null;
+    state.landingFromSecondary = null;
+    state.landingFromStrokeMin = null;
+    state.landingFromStrokeMax = null;
     state.warmupOriginSeconds = 0;
     state.resumeStatus = null;
     state.pauseReason = '';
@@ -2536,9 +2775,19 @@ function tickSessionGuardsAndGames() {
         if (next.justCounted && !next.justFinished) cueVoice('trainHeld');
         if (next.justDropped) cueVoice('trainDrop');
         if (next.justFinished) {
-            if (!state.orgasmMode) setOrgasmMode(true);
-            cueVoice('trainFinish');
+            const ending = state.endgameType || 'orgasm';
+            const completion = trainCompletion(ending);
+            cueVoice(completion.cue);
+            if (ending === 'orgasm') {
+                if (!state.orgasmMode) setOrgasmMode(true);
+            } else {
+                // The set is the ending. Do not wait for the session timer,
+                // and do not finish them on a Soft Landing or a denial.
+                state.endgameFired = true;
+                handleTargetTimeReached();
+            }
         }
+        renderCameEarlyButton();
     } else if (state.gameMode === 'nnn' && state.sessionStatus === 'RUNNING') {
         const held = tickNnnHold(nnnState, state.isEdged);
         nnnState = held.state;
@@ -2779,6 +3028,14 @@ function resumeAfterSignalReturn() {
 // simulator only changes when its slider moves, so it is never stale and the
 // overlay never shows for it.
 function evaluateHrWatchdog(now = Date.now()) {
+    if (shareWithoutHr && (isBleConnected() || state.simEngaged)) shareWithoutHr = false;
+    if (shareWithoutHr && !isBleConnected() && !isBleReconnecting()) {
+        state.hrSignalState = 'ok';
+        state.hrNoContact = false;
+        state.hrSignalSilentMs = 0;
+        renderHrSignal(null);
+        return;
+    }
     if (state.simEngaged) {
         state.hrSignalState = 'ok';
         state.hrNoContact = false;
@@ -2825,6 +3082,7 @@ function redrawChart() {
 
 // 1-Second Master Clock
 setInterval(() => {
+    rollNnnDay();
     if (isRemotePage) {
         renderRemoteClock();
         return;
@@ -2912,10 +3170,23 @@ function handleTargetTimeReached() {
     if (state.endgameType === 'orgasm') {
         if (!state.orgasmMode && orgasmBtn) orgasmBtn.click();
     } else if (state.endgameType === 'rampdown') {
+        // Snapshot the speed already on the toys before the status changes.
+        // The landing decays from that. Starting at a flat 50% used to surge
+        // a toy that had just crawled to a stop, which feels like the ease
+        // ramping back up the moment the pulse drops.
+        const sent = (value) => {
+            const n = Number(value);
+            if (!Number.isFinite(n)) return 0;
+            return Math.max(0, Math.min(100, Math.round(n)));
+        };
+        state.landingFromPrimary = sent(state.strokerSpeed);
+        state.landingFromSecondary = sent(state.prostateSpeed);
+        state.landingFromStrokeMin = Number.isFinite(state.strokeMin) ? state.strokeMin : 0;
+        state.landingFromStrokeMax = Number.isFinite(state.strokeMax) ? state.strokeMax : 100;
         state.sessionStatus = 'RAMPDOWN';
         state.rampdownSecondsLeft = 45;
         const landing = document.getElementById('rampdownNotice');
-        if (landing) landing.textContent = 'SOFT LANDING IN PROGRESS: DECELERATING TO 0%';
+        if (landing) landing.textContent = 'SOFT LANDING: EASING DOWN, THEN THE SESSION ENDS';
         // RAMPDOWN computes both channels from the ramp factor alone and
         // never looks at the heart rate, so no boost reaches the toys. The
         // session tick that refreshes (and clears) the boost is RUNNING-only,
@@ -3016,9 +3287,9 @@ function continueAfterVideo() {
     updateEngine();
 }
 
-function startOrResumeSession() {
+function startOrResumeSession({ allowWithoutHr = false } = {}) {
     if (state.sessionStatus !== 'IDLE' && state.sessionStatus !== 'PAUSED') return false;
-    if (transportWaitingReason()) {
+    if (transportWaitingReason(Date.now(), { allowWithoutHr })) {
         checkReadiness();
         return false;
     }
@@ -3058,9 +3329,16 @@ playPauseBtn?.addEventListener('click', async () => {
     if (isRemoteController) {
         // Ask the host; the button re-renders from the telemetry it sends back.
         const wants = (state.sessionStatus === 'IDLE' || state.sessionStatus === 'PAUSED') ? 'RUNNING' : 'PAUSED';
+        const withoutHr = wants === 'RUNNING' && offerStartWithoutHr();
         manualVizFrozen = wants !== 'RUNNING';
         state.sessionStatus = wants;
-        sendPeerCommand({ type: 'SESSION_STATE', status: wants });
+        const command = { type: 'SESSION_STATE', status: wants };
+        if (withoutHr) command.withoutHr = true;
+        sendControllerCommand(command);
+        return;
+    }
+    if ((state.sessionStatus === 'IDLE' || state.sessionStatus === 'PAUSED') && offerStartWithoutHr()) {
+        await startShareWithoutHr();
         return;
     }
     if (state.sessionStatus === 'IDLE' || state.sessionStatus === 'PAUSED') {
@@ -3088,7 +3366,7 @@ stopBtn?.addEventListener('click', () => {
     if (isRemoteController) {
         manualVizFrozen = true;
         state.sessionStatus = 'IDLE';
-        sendPeerCommand({ type: 'SESSION_STATE', status: 'IDLE' });
+        sendControllerCommand({ type: 'SESSION_STATE', status: 'IDLE' });
         return;
     }
     stopSession("Stopped");
@@ -3115,7 +3393,7 @@ function performEdgeMark() {
 document.getElementById('edgedBtn')?.addEventListener('click', () => {
     if (isRemoteViewer) return;
     if (isRemoteController) {
-        sendPeerCommand({ type: 'EDGE_MARK' });
+        sendControllerCommand({ type: 'EDGE_MARK' });
         return;
     }
     performEdgeMark();
@@ -3236,6 +3514,7 @@ function showIdleTransport() {
 // more than the history label (one cue, never two back-to-back).
 function stopSession(outcome = "Stopped", voiceText = null) {
     const wasActive = state.sessionStatus !== 'IDLE';
+    shareWithoutHr = false;
     // Status and motors FIRST: nothing below (history, storage, voice) may
     // leave the session running if it throws. Manual Control stays on.
     // Stop halts the toys. It does not hand them back to EdgeLoop.
@@ -3245,6 +3524,7 @@ function stopSession(outcome = "Stopped", voiceText = null) {
     state.pauseReason = '';
     state.strokerSpeed = 0;
     state.prostateSpeed = 0;
+    manualHostHold = true;
     dispatchHardware(0, 0, 0, 100, true);
     if (player && player.isPlaying()) player.pause();
     if (handyHsp && (handyHsp.owns() || handyHspReleasing)) releaseHandyHsp();
@@ -3274,7 +3554,7 @@ function stopSession(outcome = "Stopped", voiceText = null) {
 resetBtn?.addEventListener('click', () => {
     if (isRemoteViewer) return;
     if (isRemoteController) {
-        sendPeerCommand({ type: 'SESSION_RESET' });
+        sendControllerCommand({ type: 'SESSION_RESET' });
         return;
     }
     clearManualLatch();
@@ -3319,7 +3599,107 @@ const sessionLimitsWriter = createWriteCoalescer({ write: () => persistSettings(
 window.addEventListener('pagehide', () => { sessionLimitsWriter.flush(); });
 document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') sessionLimitsWriter.flush();
+    else rollNnnDay();
+    paintFocusLost();
 });
+
+// The blur event runs before document.hasFocus() flips, so the paint waits
+// one turn. Clicking the veil focuses the window, which hides it.
+const FOCUS_WARNING_KEY = 'edgeloop_focus_warning';
+
+function focusWarningOn() {
+    return safeParse(FOCUS_WARNING_KEY, true) !== false;
+}
+
+function setFocusWarning(on) {
+    safeSet(FOCUS_WARNING_KEY, Boolean(on));
+    paintFocusWarningToggle();
+    paintFocusLost();
+}
+
+function paintFocusWarningToggle() {
+    const box = document.getElementById('focusWarningToggle');
+    if (box) box.checked = focusWarningOn();
+}
+
+// Held from the press until the click has finished, so hiding the banner
+// cannot drop that click onto The Handy card underneath.
+let focusDismissHold = false;
+
+function paintFocusLost() {
+    const overlay = document.getElementById('focusLostOverlay');
+    if (!overlay) return;
+    const msg = document.getElementById('focusLostMsg');
+    if (msg && msg.textContent !== FOCUS_LOST_TEXT) msg.textContent = FOCUS_LOST_TEXT;
+    const inFront = pageIsInFront({
+        hasFocus: typeof document.hasFocus === 'function' ? document.hasFocus() : true,
+        visibilityState: document.visibilityState
+    });
+    // The banner never covers the page. A controller window that Chrome
+    // still calls unfocused, which Linux does with two windows, can keep
+    // dragging the toys. A press that is still down keeps the banner up.
+    const show = focusDismissHold || (!inFront && focusWarningOn());
+    overlay.classList.toggle('hidden', !show);
+}
+
+let focusHideTimer = 0;
+
+function scheduleFocusLostPaint() {
+    clearTimeout(focusHideTimer);
+    const inFront = pageIsInFront({
+        hasFocus: typeof document.hasFocus === 'function' ? document.hasFocus() : true,
+        visibilityState: document.visibilityState
+    });
+    // Show at once when the window loses the front. Hide a moment later, so
+    // the click that brings the window forward still lands on this note
+    // instead of the button underneath.
+    if (!inFront) {
+        paintFocusLost();
+        return;
+    }
+    focusHideTimer = setTimeout(paintFocusLost, 400);
+}
+
+window.addEventListener('blur', scheduleFocusLostPaint);
+window.addEventListener('focus', scheduleFocusLostPaint);
+document.getElementById('focusLostCard')?.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    clearTimeout(focusHideTimer);
+    focusDismissHold = true;
+    const btn = event.target.closest ? event.target.closest('#focusLostDismiss') : null;
+    if (btn && typeof btn.setPointerCapture === 'function') {
+        try { btn.setPointerCapture(event.pointerId); } catch (e) { /* already released */ }
+    }
+    if (!btn) return;
+    safeSet(FOCUS_WARNING_KEY, false);
+    paintFocusWarningToggle();
+}, true);
+function releaseFocusDismiss(event) {
+    if (event) {
+        event.preventDefault();
+        event.stopPropagation();
+    }
+    if (!focusDismissHold) return;
+    setTimeout(() => {
+        focusDismissHold = false;
+        paintFocusLost();
+    }, 0);
+}
+document.getElementById('focusLostDismiss')?.addEventListener('pointerup', releaseFocusDismiss);
+document.getElementById('focusLostDismiss')?.addEventListener('pointercancel', releaseFocusDismiss);
+document.getElementById('focusLostDismiss')?.addEventListener('click', releaseFocusDismiss);
+document.getElementById('focusWarningToggle')?.addEventListener('change', (event) => {
+    setFocusWarning(event.target.checked === true);
+});
+document.getElementById('commandChartToggle')?.addEventListener('click', () => {
+    commandChartHidden = !commandChartHidden;
+    safeSet(COMMAND_CHART_KEY, commandChartHidden);
+    if (commandChartHidden) stopCommandPaint();
+    paintCommandChart();
+    if (!commandChartHidden) ensureCommandPaint();
+});
+scheduleFocusLostPaint();
 
 function persistSessionLimits(immediate = false) {
     if (isRemotePage) return false;
@@ -3505,6 +3885,16 @@ cameEarlyBtn?.addEventListener('click', () => {
         }
         return;
     }
+    if (state.activeMode === 'edgetrain' && state.trainState === 'finish') {
+        if (state.sessionStatus !== 'RUNNING' && state.sessionStatus !== 'PAUSED') {
+            confirm('Press play first. Finished me ends the session once the holds are done.');
+            return;
+        }
+        if (confirm('Finished? The toys ease down and the session ends.')) {
+            beginSettle({ endsSession: true, outcome: 'Finished' });
+        }
+        return;
+    }
     if (confirm("Log an accidental release? EdgeLoop will lower your working climax ceiling on this and future sessions.")) {
         if (!advancedSettings.learningProfile) {
             advancedSettings.learningProfile = { breakthroughEvents: 0, suggestedMaxHrOffset: 0, lastBreakthroughHr: null };
@@ -3573,7 +3963,7 @@ orgasmBtn?.addEventListener('click', () => {
     if (isRemoteViewer) return;
     if (isRemoteController) {
         // The host toggles and reports back through telemetry.
-        sendPeerCommand({ type: 'ORGASM_TOGGLE' });
+        sendControllerCommand({ type: 'ORGASM_TOGGLE' });
         return;
     }
     setOrgasmMode(!state.orgasmMode, { voice: true, settle: state.orgasmMode });
@@ -3617,7 +4007,7 @@ const MODE_DETAILS = {
     oracle: 'Pulls you up and holds the edge, then decides how the session ends. Climax and denial wait for your Mystery minimum. The stroke range is the tease mode you selected.',
     survival: 'Each edge raises your max by 1 BPM and the speed a little. The climb takes about half an hour to get hard, and "At the ceiling" does not stop the toys or end the run. A session length does not end it either. Tap Finished me when you come: the toys ease down, then the climb and the warm-up start again. Press Stop when you are done. The pattern is the play style you picked.',
     calibrate: 'A climb of its own, separate from Survival. Edged saves the heart rate you are on and eases the toys down, before an orgasm. Finished me saves the orgasm. The first run is your primary stimulation device alone. After a rest, a run with both devices saves the dual max. You can change either number by hand. "At the ceiling" does not stop the toys or end the run.',
-    edgetrain: 'Hold the edge for the time you set. Drop early and it does not count. After the set number of holds it offers to finish you. The stroke range is the tease mode you selected.',
+    edgetrain: 'Hold the edge for the time you set. Drop early and it does not count. The ending you picked runs when the holds are done. The stroke range is the tease mode you selected.',
     nnn: 'A daily edge quota between the start and end dates on the card. The app counts the days you did not open it and adds those edges to today. Each missed day also asks you to hold the edge longer before it counts. At the quota the toys ease down and the session ends. There is no orgasm.',
     script: 'Your video and its funscript. The session warm-up does not apply, so the file plays at once. Shorten and skip: strokes get shorter as you climb, and the toy skips them at your edge. Keep the script: strokes stay the shape in the file, and your heart rate only turns them down. The primary meter is how much of the file is allowed, and 100% is the whole file inside your travel range.',
     'goal-off': 'No game. The play style you picked runs on its own.'
@@ -3673,26 +4063,32 @@ function renderModeDetail() {
     const goalDetail = document.getElementById('endgameDetail');
     if (styleName) styleName.textContent = MODE_NAMES[style] || style;
     if (styleDetail) styleDetail.textContent = MODE_DETAILS[style] || '';
+    const trainEnding = document.getElementById('trainEdgesEnding');
+    if (trainEnding) trainEnding.textContent = trainCompletion(state.endgameType || 'orgasm').phrase;
     if (!state.gameMode) {
         const ending = state.endgameType || 'orgasm';
         if (goalName) goalName.textContent = ENDING_NAMES[ending] || ENDING_NAMES.orgasm;
         if (goalDetail) goalDetail.textContent = ENDING_DETAILS[ending] || '';
     } else {
         if (goalName) goalName.textContent = MODE_NAMES[goal] || goal;
-        if (goalDetail) goalDetail.textContent = MODE_DETAILS[goal] || '';
+        if (goalDetail) {
+            goalDetail.textContent = goal === 'edgetrain'
+                ? describeEdgeTraining({ endgameType: state.endgameType, endless: state.durationMode === 'endless' })
+                : (MODE_DETAILS[goal] || '');
+        }
     }
     document.getElementById('trainSettings')?.classList.toggle('hidden', state.gameMode !== 'edgetrain');
     document.getElementById('nnnSettings')?.classList.toggle('hidden', state.gameMode !== 'nnn');
     const choosingStyle = document.getElementById('playStyleDrawer') && !document.getElementById('playStyleDrawer').classList.contains('hidden');
     const choosingEnding = document.getElementById('endgameDrawer') && !document.getElementById('endgameDrawer').classList.contains('hidden');
     document.getElementById('playStyleDetail')?.classList.toggle('hidden', Boolean(choosingStyle));
-    const extra = state.gameMode === 'nnn' || state.gameMode === 'edgetrain';
-    document.getElementById('endgameDetail')?.classList.toggle('hidden', Boolean(choosingEnding) || extra);
+    document.getElementById('endgameDetail')?.classList.toggle('hidden', Boolean(choosingEnding) || state.gameMode === 'nnn');
     document.getElementById('endgameExtra')?.classList.toggle('hidden', Boolean(choosingEnding));
     // Climax, Soft Landing, and Strict Denial are the ending when no game is
-    // on. Edge Training still uses them when the timer runs out. Survival
-    // keeps going until Stop. The Oracle decides its own finish. NNN uses
-    // the denial percent on its own card.
+    // on. Edge Training uses that same ending when the holds are done, and
+    // again if a session length runs out first. Survival keeps going until
+    // Stop. The Oracle decides its own finish. NNN uses the denial percent
+    // on its own card.
     const timerMatters = state.gameMode === 'edgetrain';
     document.getElementById('timerEnding')?.classList.toggle('hidden', Boolean(choosingEnding) || !timerMatters);
 }
@@ -3829,6 +4225,21 @@ const padWasDown = new Map();
 
 function saveNnn() {
     safeSet(NNN_STORAGE_KEY, JSON.stringify(nnnState));
+}
+
+// Midnight, or coming back to a tab that stayed open, starts the new day.
+// catchUpNnn is what a reload already did. Same-day calls leave the quota.
+function rollNnnDay() {
+    const next = catchUpNnn(nnnState);
+    if (next.lastOpened === nnnState.lastOpened
+        && next.edgesToday === nnnState.edgesToday
+        && next.quotaToday === nnnState.quotaToday
+        && next.finished === nnnState.finished
+        && next.holdSeconds === nnnState.holdSeconds
+        && next.outcome === nnnState.outcome) return;
+    nnnState = next;
+    saveNnn();
+    paintNnn();
 }
 
 function paintNnn() {
@@ -4098,7 +4509,7 @@ modeCards.forEach(card => {
         if (isRemoteController) {
             const command = { type: 'MODE_CHANGE', mode, enabled };
             if (ending) command.endgame = ending;
-            sendPeerCommand(command);
+            sendControllerCommand(command);
         } else syncTelemetry();
     });
 });
@@ -4599,6 +5010,7 @@ function setDurationMode(mode) {
     paramFixedContainer?.classList.toggle('hidden', mode !== 'fixed');
     paramRangeContainer?.classList.toggle('hidden', mode !== 'range');
     paramEndlessContainer?.classList.toggle('hidden', mode !== 'endless');
+    renderModeDetail();
     validateDurationInputs();
     updateTimerDisplay();
 }
@@ -4738,6 +5150,7 @@ function syncParamsUI() {
     const autoResumeToggle = document.getElementById('hrAutoResumeToggle');
     if (staleInput) staleInput.value = clampStaleSeconds(advancedSettings.hrStaleSeconds);
     if (autoResumeToggle) autoResumeToggle.checked = advancedSettings.hrAutoResume !== false;
+    paintFocusWarningToggle();
 
     paintWarmup();
 
@@ -4953,8 +5366,9 @@ paramEndgameCards.forEach(card => {
         if (isRemoteViewer) return;
         state.endgameType = card.getAttribute('data-endgame');
         highlightEndgameCard(state.endgameType);
+        renderModeDetail();
         persistSessionLimits(true);
-        if (isRemoteController) sendPeerCommand({ type: 'ENDGAME', endgame: state.endgameType });
+        if (isRemoteController) sendControllerCommand({ type: 'ENDGAME', endgame: state.endgameType });
     });
 });
 
@@ -5659,6 +6073,11 @@ document.getElementById('modalEngageSimBtn')?.addEventListener('click', () => {
 const handyInput = document.getElementById('modalHandyInput');
 if (handyInput) handyInput.value = safeGet('handy_connection_key', '') || '';
 let handyConnectedLabel = 'The Handy';
+let handyDevice = null;
+
+function handyBadgeName() {
+    return handyDevice && handyDevice.label ? handyDevice.label : 'The Handy';
+}
 
 // Modal "Status:" line. tone: 'idle' | 'busy' | 'ok' | 'error'
 function setHandyStatus(text, tone = 'idle') {
@@ -5672,10 +6091,6 @@ function setHandyStatus(text, tone = 'idle') {
     el.className = `text-xs ${toneClass}`;
 }
 
-function handyBatteryLabel() {
-    return state.handyBattery !== null && state.handyBattery !== undefined ? `🔋 ${state.handyBattery}%` : null;
-}
-
 setHandyHandlers({
     isSessionActive: () => state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN',
     onError: (message) => {
@@ -5683,14 +6098,13 @@ setHandyHandlers({
         if (message) {
             const short = message.length > 70 ? `${message.slice(0, 67)}...` : message;
             setHandyStatus(`API error: ${short}`, 'error');
-            setBadgeState('Handy', 'warning', 'API Error', handyBatteryLabel());
+            setBadgeState('Handy', 'warning', 'API Error', null);
         } else {
             setHandyStatus(handyConnectedLabel, 'ok');
-            setBadgeState('Handy', 'connected', 'The Handy', handyBatteryLabel());
+            setBadgeState('Handy', 'connected', handyBadgeName(), null);
         }
     },
     onOffline: (reason) => {
-        state.handyBattery = null;
         setHandyStatus('Offline', 'error');
         setBadgeState('Handy', 'disconnected', 'Offline');
         document.getElementById('modalHandyDisconnectBtn')?.classList.add('hidden');
@@ -5707,7 +6121,7 @@ setHandyHandlers({
     // one thing the user must hear about.
     onStopUnconfirmed: (message) => {
         setHandyStatus(message, 'error');
-        setBadgeState('Handy', handyConnected ? 'warning' : 'disconnected', 'Stop unconfirmed', handyConnected ? handyBatteryLabel() : null);
+        setBadgeState('Handy', handyConnected ? 'warning' : 'disconnected', 'Stop unconfirmed', null);
         triggerDisconnectAlert(`The Handy did not confirm a stop and may still be moving: check the device. (${message})`, 'handy-stop');
     }
 });
@@ -5733,10 +6147,10 @@ document.getElementById('modalHandyConnectBtn')?.addEventListener('click', async
 
     try {
         const result = await connectHandy(key);
-        state.handyBattery = result.battery;
+        handyDevice = result.profile || null;
         handyConnectedLabel = result.description ? `Connected (${result.description})` : 'Connected';
-        setHandyStatus(handyConnectedLabel, 'ok');
-        setBadgeState('Handy', 'connected', 'The Handy', handyBatteryLabel());
+        setHandyStatus(handyDevice ? `${handyConnectedLabel} — ${handyDevice.label}` : handyConnectedLabel, 'ok');
+        setBadgeState('Handy', 'connected', handyBadgeName(), null);
         document.getElementById('modalHandyDisconnectBtn')?.classList.remove('hidden');
         closeModal();
         syncTelemetry();
@@ -5746,9 +6160,8 @@ document.getElementById('modalHandyConnectBtn')?.addEventListener('click', async
             // The new key was refused or the live device would not stop: the
             // previous link is untouched and still owns the toy.
             setHandyStatus(`${message} The current connection is unchanged.`, 'error');
-            setBadgeState('Handy', 'connected', 'The Handy', handyBatteryLabel());
+            setBadgeState('Handy', 'connected', 'The Handy', null);
         } else {
-            state.handyBattery = null;
             setHandyStatus(message, 'error');
             setBadgeState('Handy', 'disconnected', 'Offline');
             if (wasConnected) triggerDisconnectAlert('The Handy connection was lost while reconnecting. Motors paused for safety.', 'handy');
@@ -5762,7 +6175,7 @@ document.getElementById('modalHandyDisconnectBtn')?.addEventListener('click', as
     // The link drops at once; the verified stop it sends is awaited so the
     // modal can say whether the device confirmed it.
     const stopped = disconnectHandy();
-    state.handyBattery = null;
+    handyDevice = null;
     setHandyStatus('Stopping the device...', 'busy');
     setBadgeState('Handy', 'disconnected', 'Stopping...');
     document.getElementById('modalHandyDisconnectBtn')?.classList.add('hidden');
@@ -6323,7 +6736,8 @@ function saveSessionToHistory(outcome) {
             devices: deviceLogSnapshot(),
             script: scriptLogSnapshot(),
             trace: sessionLog.snapshot(),
-            handyTrace: getHandyTrace()
+            handyTrace: getHandyTrace(),
+            shareTrace: getShareLinkTrace()
         });
     }
     history.unshift(entry);
@@ -6349,7 +6763,6 @@ function funscriptForSession(session, channel) {
 }
 
 window.downloadSessionTelemetry = (sessionId) => {
-    if (!isDevTelemetryHost(location.hostname)) return;
     const history = safeParse('edgeloop_history', []);
     const session = history.find(s => s.id === sessionId);
     if (!session || !session.telemetry) return alert('This session has no session log. Turn on Record a session log before the session, or use Download debug log.');
@@ -6396,7 +6809,7 @@ window.downloadFunscript = (sessionId, channel) => {
 
 function paintSessionLogOptIn() {
     const panel = document.getElementById('sessionLogPanel');
-    if (panel) panel.classList.toggle('hidden', !devTelemetry);
+    if (panel) panel.classList.toggle('hidden', isRemotePage);
     const box = document.getElementById('sessionLogOptIn');
     if (box) box.checked = sessionLogOptIn;
     const label = document.getElementById('sessionLogOptInState');
@@ -6409,7 +6822,7 @@ function paintSessionLogOptIn() {
 }
 
 function downloadDebugLog() {
-    if (!isDevTelemetryHost(location.hostname)) return;
+    if (isRemotePage) return;
     const clean = buildSessionExport({
         appVersion: APP_VERSION,
         session: {
@@ -6428,7 +6841,8 @@ function downloadDebugLog() {
         devices: deviceLogSnapshot(),
         script: scriptLogSnapshot(),
         trace: sessionLog.snapshot(),
-        handyTrace: getHandyTrace()
+        handyTrace: getHandyTrace(),
+        shareTrace: getShareLinkTrace()
     });
     const blob = new Blob([JSON.stringify(clean, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -6477,7 +6891,7 @@ function renderHistory() {
         <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
         .v0.funscript
         </button>
-        ${devTelemetry && s.telemetry ? `<button onclick="downloadSessionTelemetry(${s.id})" class="px-2 py-1 bg-amber-950 hover:bg-amber-900 border border-amber-700 text-amber-200 rounded text-[10px] font-mono transition cursor-pointer" title="Download this session log. It stays on your device until you share it.">Session log</button>` : ''}
+        ${s.telemetry ? `<button onclick="downloadSessionTelemetry(${s.id})" class="px-2 py-1 bg-amber-950 hover:bg-amber-900 border border-amber-700 text-amber-200 rounded text-[10px] font-mono transition cursor-pointer" title="Download this session log. It stays on your device until you share it.">Session log</button>` : ''}
         </div>
         `;
         list.appendChild(item);
@@ -6541,6 +6955,9 @@ function enterControlleeMode() {
 
 function exitControlleeMode() {
     sharingControl = false;
+    commandTrace.length = 0;
+    stopCommandPaint();
+    paintCommandChart();
     document.body.classList.remove('sharing-control');
     paintAppMode();
     document.getElementById('controlleeBanner')?.classList.add('hidden');
@@ -6556,12 +6973,16 @@ function exitControlleeMode() {
 }
 
 function stopSharing() {
+    const blind = shareWithoutHr && (state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN');
+    shareWithoutHr = false;
     const wasManual = Boolean(manualLatch);
     clearManualLatch();
+    stopAgentLink();
     closeHostPeer();
     exitControlleeMode();
     if (wasManual) dispatchHardware(0, 0, 0, 100, true);
     updateEngine();
+    if (blind) stopSession('Share Control closed.');
 }
 
 // Header badge ("1C+2V") for whoever is connected to this room.
@@ -6578,22 +6999,382 @@ function renderPeerCounts() {
     }
 }
 
+function applySharedCommand(cmd) {
+    if (cmd.type === 'SESSION_STATE') {
+        const hostActive = state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN';
+        if (cmd.status === 'RUNNING' && !hostActive) {
+            if (cmd.withoutHr && sharingControl) startShareWithoutHr();
+            else playPauseBtn?.click();
+        }
+        else if (cmd.status === 'PAUSED' && hostActive) {
+            pendingPauseReason = 'remote';
+            playPauseBtn?.click();
+        }
+        else if (cmd.status === 'IDLE') stopBtn?.click();
+    } else if (cmd.type === 'SESSION_RESET') resetBtn?.click();
+    else if (cmd.type === 'ORGASM_TOGGLE') orgasmBtn?.click();
+    else if (cmd.type === 'MODE_CHANGE') {
+        if (cmd.device) {
+            deviceStyles.set(cmd.device, cmd.mode);
+            updateEngine();
+            syncTelemetry();
+        } else {
+            if (cmd.endgame) {
+                state.endgameType = cmd.endgame;
+                highlightEndgameCard(state.endgameType);
+                persistSessionLimits(true);
+            }
+            applyModeSelection(cmd.mode, cmd.enabled);
+            syncTelemetry();
+        }
+    }
+    else if (cmd.type === 'ENDGAME') {
+        state.endgameType = cmd.endgame;
+        highlightEndgameCard(state.endgameType);
+        persistSessionLimits(true);
+        syncTelemetry();
+    }
+    else if (cmd.type === 'DURATION') {
+        // The length is chosen before Start. A running session keeps the
+        // target it already rolled.
+        if (state.sessionStatus !== 'IDLE') return;
+        setDurationMode(cmd.mode);
+        if (cmd.mode === 'fixed') {
+            const input = document.getElementById('paramFixedInput');
+            if (input) input.value = String(cmd.minutes);
+        } else if (cmd.mode === 'range') {
+            const min = document.getElementById('paramMinInput');
+            const max = document.getElementById('paramMaxInput');
+            if (min) min.value = String(cmd.minMinutes);
+            if (max) max.value = String(cmd.maxMinutes);
+        }
+        validateDurationInputs();
+        persistSessionLimits(true);
+        syncTelemetry();
+    }
+    else if (cmd.type === 'EDGE_MARK') performEdgeMark();
+    else if (cmd.type === 'INTENSITY') applyIntensity(cmd.value);
+    else if (cmd.type === 'SPEED_WINDOW') {
+        advancedSettings.speedSlowest = cmd.slowest;
+        advancedSettings.speedFastest = cmd.fastest;
+        if (advancedSettings.speedSlowest > advancedSettings.speedFastest) {
+            advancedSettings.speedFastest = advancedSettings.speedSlowest;
+        }
+        paintSpeedWindow();
+        persistSettings();
+        updateEngine();
+        syncTelemetry();
+    }
+    else if (cmd.type === 'MANUAL_ARM' || cmd.type === 'MANUAL_STOP' || cmd.type === 'MANUAL_FRAME' || cmd.type === 'MANUAL_PATTERN') {
+        handleManualCommand(cmd);
+    }
+}
+
+let agentSocket = null;
+let agentLinkToken = '';
+
+function agentSnapshot() {
+    return buildAgentState({
+        sessionStatus: state.sessionStatus,
+        elapsedSeconds: state.sessionSeconds,
+        targetSeconds: state.chosenTargetSeconds,
+        durationMode: state.durationMode,
+        fixedMinutes: document.getElementById('paramFixedInput')?.value,
+        minMinutes: document.getElementById('paramMinInput')?.value,
+        maxMinutes: document.getElementById('paramMaxInput')?.value,
+        bpm: Number.isFinite(state.sensorHr) ? state.sensorHr : state.hrCurrent,
+        heartSeen: Boolean(state.hrReadingSeen),
+        resting: state.effectiveMinHr,
+        ceiling: state.effectiveMaxHr,
+        pullback: state.edgeTriggerHr,
+        signal: state.hrSignalState,
+        noContact: state.hrNoContact,
+        edged: state.isEdged,
+        edges: state.edges,
+        pauses: state.pauses,
+        playStyle: state.teaseMode || state.activeMode,
+        game: state.gameMode || 'off',
+        endgame: state.endgameType,
+        intensity: state.intensityValue,
+        speedSlowest: advancedSettings.speedSlowest,
+        speedFastest: advancedSettings.speedFastest,
+        primaryPercent: state.strokerSpeed,
+        secondaryPercent: state.prostateSpeed,
+        strokeMin: state.strokeMin,
+        strokeMax: state.strokeMax,
+        orgasm: state.orgasmMode,
+        ready: (() => {
+            const readiness = hardwareReadiness();
+            return readiness.hrReady && readiness.toyReady;
+        })(),
+        devices: sharedDeviceCatalog(),
+        oracleState: state.oracleState,
+        oracleTimer: state.oracleTimer,
+        trainState: state.trainState,
+        trainHoldSeconds: state.trainHoldSeconds,
+        trainEdgesDone: state.trainEdgesDone,
+        trainHoldGoal: advancedSettings.trainHoldSeconds,
+        trainEdgesGoal: advancedSettings.trainEdges,
+        survivalSpeedFloor: state.survivalSpeedFloor,
+        survivalOverdrive: state.survivalOverdrive,
+        history: state.history
+    });
+}
+
+function pushAgentState() {
+    if (!agentSocket || agentSocket.readyState !== 1) return;
+    try {
+        agentSocket.send(JSON.stringify({ type: 'state', document: agentDocument(agentSnapshot(), true) }));
+    } catch (e) { /* the next push retries */ }
+}
+
+function pushAgentTelemetry(telemetry) {
+    if (!agentSocket || agentSocket.readyState !== 1 || !telemetry) return;
+    try {
+        agentSocket.send(JSON.stringify({ type: 'telemetry', telemetry }));
+    } catch (e) { /* the next push retries */ }
+}
+
+let agentControlSocket = null;
+let agentHttpToken = '';
+let agentPollTimer = null;
+
+function sendAgentControl(cmd) {
+    if (agentControlSocket && agentControlSocket.readyState === 1) {
+        try {
+            agentControlSocket.send(JSON.stringify({ type: 'command', command: cmd }));
+            return true;
+        } catch (e) { /* fall through to the plain request */ }
+    }
+    if (!agentHttpToken) return false;
+    fetch(`/api/agent/${agentHttpToken}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cmd)
+    }).catch(() => {});
+    return true;
+}
+
+function noteAgentPoll(body) {
+    if (!body || body.type !== 'TELEMETRY') return;
+    agentMisses = 0;
+    remoteLinkUp = true;
+    remoteLinkLost = false;
+    lastTelemetryAt = Date.now();
+    setRemoteRoleStatus('Live');
+    hideAlertBanner('remote');
+    applyRemoteTelemetry(body);
+    if (!manualDriving) armManualDefault();
+}
+
+// A phone that opens the link a moment before the tablet's socket is up
+// used to be told the session was gone. A few quiet misses are normal.
+const AGENT_MISS_LIMIT = 8;
+let agentMisses = 0;
+
+function noteAgentMiss(offline) {
+    agentMisses += 1;
+    if (agentMisses < AGENT_MISS_LIMIT || remoteLinkUp) return;
+    if (offline) {
+        markRemoteLinkLost('The tablet is not sharing right now. Turn Share Control on there and copy a new link.');
+        return;
+    }
+    setRemoteRoleStatus('No link');
+    showRemoteBanner('This page cannot reach the tablet yet. Leave it open. If it stays here, turn Share Control off and on and open the new link.');
+}
+
+function startAgentPolling(token) {
+    agentHttpToken = token;
+    agentMisses = 0;
+    const pull = () => {
+        fetch(`/api/agent/${token}/telemetry`, { cache: 'no-store' })
+            .then((response) => {
+                if (!response.ok) {
+                    noteAgentMiss(false);
+                    return null;
+                }
+                return response.json();
+            })
+            .then((body) => {
+                if (!body) return;
+                if (body.type === 'TELEMETRY') {
+                    noteAgentPoll(body);
+                    return;
+                }
+                if (body.online === false) noteAgentMiss(true);
+            })
+            .catch(() => noteAgentMiss(false));
+    };
+    pull();
+    if (agentPollTimer) clearInterval(agentPollTimer);
+    agentPollTimer = setInterval(pull, 1000);
+}
+
+function sendControllerCommand(cmd) {
+    if (sendAgentControl(cmd)) return true;
+    return sendPeerCommand(cmd);
+}
+
+function noteAgentControllerGone() {
+    if (getPeerCounts().controllers > 0) return;
+    if (manualLatch) {
+        clearManualLatch();
+        dispatchHardware(0, 0, 0, 100, true);
+        if (state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN') {
+            pauseSession('Controller disconnected. Toys stopped.', 'remote');
+        }
+    }
+    setPartnerStatus('Controller disconnected', 'error');
+}
+
+function connectAgentControl(token) {
+    // The phone's socket to this site is closing on its own. Reading and
+    // posting still reach the tablet, so the page stays a controller.
+    startAgentPolling(token);
+    openAgentControl(token);
+}
+
+function openAgentControl(token) {
+    if (agentHttpToken !== token) return;
+    let socket;
+    try {
+        socket = new WebSocket(agentControlSocketUrl(window.location.origin, token));
+    } catch (e) {
+        setTimeout(() => openAgentControl(token), 2000);
+        return;
+    }
+    agentControlSocket = socket;
+    socket.addEventListener('open', () => {
+        if (socket !== agentControlSocket) return;
+        if (!manualDriving) armManualDefault();
+    });
+    socket.addEventListener('message', (event) => {
+        if (socket !== agentControlSocket) return;
+        let msg = null;
+        try { msg = JSON.parse(event.data); } catch (e) { return; }
+        if (!msg) return;
+        if (msg.type === 'telemetry' && msg.telemetry && msg.telemetry.type === 'TELEMETRY') {
+            noteAgentPoll(msg.telemetry);
+            return;
+        }
+        if (msg.type === 'host-left') {
+            remoteLinkUp = false;
+            setRemoteRoleStatus('Connecting');
+        }
+    });
+    socket.addEventListener('close', () => {
+        if (agentControlSocket !== socket) return;
+        agentControlSocket = null;
+        if (agentHttpToken === token) setTimeout(() => openAgentControl(token), 2000);
+    });
+}
+
+function publishPeerRoom(peerId) {
+    if (!agentLinkToken || !peerId) return;
+    fetch(`/api/room/${encodeURIComponent(peerId)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: agentLinkToken })
+    }).catch(() => {});
+}
+
+// Bumped when Share Control turns off, so a socket that closes after that
+// does not open another one.
+let agentLinkGeneration = 0;
+
+function stopAgentLink() {
+    agentLinkGeneration += 1;
+    const socket = agentSocket;
+    agentSocket = null;
+    agentLinkToken = '';
+    if (socket) {
+        try { socket.close(); } catch (e) { /* already closed */ }
+    }
+    const field = document.getElementById('agentShareUrl');
+    if (field) field.value = '';
+    const controller = document.getElementById('controlleeShareUrl');
+    if (controller) controller.value = '';
+}
+
+function retryAgentHost(generation) {
+    if (generation !== agentLinkGeneration || !sharingControl || !agentLinkToken) return;
+    setPartnerStatus('Reconnecting the controller link. The same address still works.', 'error');
+    setTimeout(() => openAgentHost(generation), 1500);
+}
+
+function openAgentHost(generation) {
+    if (generation !== agentLinkGeneration || !agentLinkToken) return;
+    let socket;
+    try {
+        socket = new WebSocket(agentSocketUrl(window.location.origin, agentLinkToken));
+    } catch (e) {
+        retryAgentHost(generation);
+        return;
+    }
+    agentSocket = socket;
+    socket.addEventListener('open', () => {
+        if (socket !== agentSocket) return;
+        pushAgentState();
+        syncTelemetry();
+        const status = document.getElementById('controlleeStatus');
+        if (status && /Reconnecting the controller link/.test(status.textContent)) {
+            setPartnerStatus('Waiting for a controller');
+        }
+    });
+    socket.addEventListener('message', (event) => {
+        if (socket !== agentSocket) return;
+        let msg = null;
+        try { msg = JSON.parse(event.data); } catch (e) { return; }
+        if (!msg) return;
+        if (msg.type === 'controller-joined') {
+            setPartnerStatus('A controller is connected', 'ok');
+            return;
+        }
+        if (msg.type === 'controller-left') {
+            noteAgentControllerGone();
+            return;
+        }
+        if (msg.type !== 'command') return;
+        const routed = routeHostCommand(msg.command, 'controller');
+        if (!routed) return;
+        if (getPeerCounts().controllers === 0) setPartnerStatus('A controller is connected', 'ok');
+        applySharedCommand(routed.cmd);
+    });
+    socket.addEventListener('close', () => {
+        if (agentSocket === socket) agentSocket = null;
+        retryAgentHost(generation);
+    });
+}
+
+function startAgentLink() {
+    stopAgentLink();
+    const generation = agentLinkGeneration;
+    const token = mintAgentToken();
+    agentLinkToken = token;
+    const link = agentHttpUrl(window.location.origin, token);
+    const field = document.getElementById('agentShareUrl');
+    if (field) field.value = link;
+    const controller = document.getElementById('controlleeShareUrl');
+    if (controller) controller.value = `${window.location.origin}${window.location.pathname}?agent=${token}`;
+    openAgentHost(generation);
+}
+
 function setupPartnerHost() {
     enterControlleeMode();
+    startAgentLink();
     if (!peerLibraryAvailable()) {
-        setPartnerStatus('Signalling library not loaded (CDN blocked or offline). Remote control is unavailable.', 'error');
-        const linkField = document.getElementById('controlleeShareUrl');
-        if (linkField) linkField.value = 'Unavailable: the PeerJS library could not be loaded';
+        setPartnerStatus('Waiting for a controller');
         return;
     }
     initHostPeer({
         onPeerReady: (id) => {
-            const link = `${window.location.origin}${window.location.pathname}?partner=${id}`;
-            const controlleeLink = document.getElementById('controlleeShareUrl');
-            if (controlleeLink) controlleeLink.value = link;
-            // Also fires after a signalling reconnect: keep a live controller shown as such.
+            publishPeerRoom(id);
+            // A phone may already be connected through the EdgeLoop relay.
             if (getPeerCounts().controllers > 0) setPartnerStatus('Controller Connected', 'ok');
-            else setPartnerStatus('Waiting for a controller');
+            else {
+                const status = document.getElementById('controlleeStatus');
+                if (!status || status.textContent !== 'A controller is connected') setPartnerStatus('Waiting for a controller');
+            }
             renderPeerCounts();
         },
         onPartnerConnected: () => {
@@ -6620,64 +7401,23 @@ function setupPartnerHost() {
         },
         onViewerDisconnected: () => renderPeerCounts(),
         onCountsChanged: () => renderPeerCounts(),
-        onSignallingLost: () => setPartnerStatus('Signalling lost, reconnecting...', 'error'),
+        onSignallingLost: () => {
+            // The address on this page is the EdgeLoop link, not the old
+            // room. A PeerJS failure must not look like the phone is gone.
+            if (agentLinkToken) return;
+            setPartnerStatus('Signalling lost, reconnecting...', 'error');
+        },
         onPeerClosed: () => {
+            if (agentLinkToken) return;
             setPartnerStatus('Signalling closed. Reopen Share Control to create a new room.', 'error');
             renderPeerCounts();
         },
         onPeerError: (message) => {
+            if (agentLinkToken) return;
             setPartnerStatus(`Signalling error: ${message}`, 'error');
             renderPeerCounts();
         },
-        onCommandReceived: (cmd) => {
-            if (cmd.type === 'SESSION_STATE') {
-                const hostActive = state.sessionStatus === 'RUNNING' || state.sessionStatus === 'RAMPDOWN';
-                if (cmd.status === 'RUNNING' && !hostActive) playPauseBtn?.click();
-                else if (cmd.status === 'PAUSED' && hostActive) {
-                    pendingPauseReason = 'remote';
-                    playPauseBtn?.click();
-                }
-                else if (cmd.status === 'IDLE') stopBtn?.click();
-            } else if (cmd.type === 'SESSION_RESET') resetBtn?.click();
-            else if (cmd.type === 'ORGASM_TOGGLE') orgasmBtn?.click();
-            else if (cmd.type === 'MODE_CHANGE') {
-                if (cmd.device) {
-                    deviceStyles.set(cmd.device, cmd.mode);
-                    updateEngine();
-                    syncTelemetry();
-                } else {
-                    if (cmd.endgame) {
-                        state.endgameType = cmd.endgame;
-                        highlightEndgameCard(state.endgameType);
-                        persistSessionLimits(true);
-                    }
-                    applyModeSelection(cmd.mode, cmd.enabled);
-                    syncTelemetry();
-                }
-            }
-            else if (cmd.type === 'ENDGAME') {
-                state.endgameType = cmd.endgame;
-                highlightEndgameCard(state.endgameType);
-                persistSessionLimits(true);
-                syncTelemetry();
-            }
-            else if (cmd.type === 'EDGE_MARK') performEdgeMark();
-            else if (cmd.type === 'INTENSITY') applyIntensity(cmd.value);
-            else if (cmd.type === 'SPEED_WINDOW') {
-                advancedSettings.speedSlowest = cmd.slowest;
-                advancedSettings.speedFastest = cmd.fastest;
-                if (advancedSettings.speedSlowest > advancedSettings.speedFastest) {
-                    advancedSettings.speedFastest = advancedSettings.speedSlowest;
-                }
-                paintSpeedWindow();
-                persistSettings();
-                updateEngine();
-                syncTelemetry();
-            }
-            else if (cmd.type === 'MANUAL_ARM' || cmd.type === 'MANUAL_STOP' || cmd.type === 'MANUAL_FRAME' || cmd.type === 'MANUAL_PATTERN') {
-                handleManualCommand(cmd);
-            }
-        }
+        onCommandReceived: (cmd) => applySharedCommand(cmd)
     });
 }
 
@@ -6754,11 +7494,18 @@ function checkRemoteLinkHealth(now = Date.now()) {
     }
 }
 
+function phoneLinkHint() {
+    const agent = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
+    if (!/Android|iPhone|iPad|Mobile/i.test(agent)) return '';
+    return ' On a phone, open this link in Chrome on the same Wi-Fi as the computer. Samsung Internet and cellular data often cannot finish the connection. A desktop on that Wi-Fi can.';
+}
+
 function markRemoteLinkLost(message) {
     remoteLinkLost = true;
     state.remoteHostReady = false;
     setRemoteRoleStatus('Disconnected');
-    showRemoteBanner(message);
+    const hint = message.includes('?agent=') ? '' : phoneLinkHint();
+    showRemoteBanner(`${message}${hint}`);
     checkReadiness();
 }
 
@@ -6796,6 +7543,9 @@ let manualPatternOn = false;
 let manualPatternCmd = null;
 let manualTraditional = false;
 let manualTouchMode = 'spring';
+// Per toy: slider, float, loop, or traditional. EdgeLoop is the other owner.
+const deviceModes = new Map();
+let selectedToyId = '';
 let manualReturnTimer = null;
 let manualVizRaf = 0;
 let manualVizStarted = 0;
@@ -6808,7 +7558,7 @@ function armManualDefault() {
     manualEpoch += 1;
     manualUiHoldUntil = Date.now() + 1500;
     setManualModeUi(true);
-    sendPeerCommand({ type: 'MANUAL_ARM', on: true, epoch: manualEpoch });
+    sendControllerCommand({ type: 'MANUAL_ARM', on: true, epoch: manualEpoch });
     scheduleManualFrame(true);
 }
 
@@ -6843,7 +7593,7 @@ function setManualModeUi(on, fromHost = false) {
     live?.classList.toggle('hidden', !manualDriving);
     if (hint) {
         hint.textContent = manualDriving
-            ? 'Slider is the dots. Float and Loop turn on with it. Traditional clears those and shows the sliders. Higher is more and the bottom is nothing.'
+            ? 'Each toy is its own box. Slider, Float, Loop, Traditional, and You or EdgeLoop are in that box. The line at the bottom is what that toy is doing.'
             : 'EdgeLoop is driving from their pulse. Manual Control takes the toys from a stop.';
     }
 }
@@ -6895,7 +7645,7 @@ function refreshManualHold() {
     if (!manualDriving) return;
     if (manualPatternOn) {
         if (!manualPatternCmd) return;
-        sendPeerCommand({ ...manualPatternCmd, epoch: manualEpoch, refresh: true });
+        sendControllerCommand({ ...manualPatternCmd, epoch: manualEpoch, refresh: true });
         return;
     }
     let moving = false;
@@ -6912,9 +7662,13 @@ function scheduleManualFrame(urgent = false) {
         // A downward move takes a new epoch so a frame already in flight
         // cannot put the speed back up.
         if (urgent) manualEpoch += 1;
+        if (loopingDevices().length) {
+            publishDrawnLoops();
+            return;
+        }
         manualPatternOn = false;
         manualPatternCmd = null;
-        sendPeerCommand({
+        sendControllerCommand({
             type: 'MANUAL_FRAME',
             epoch: manualEpoch,
             urgent,
@@ -6961,9 +7715,18 @@ function addManualSlider(parent, device, field, label) {
         draft[field] = value;
         readout.textContent = `${value}%`;
         writeDraftInputs();
+        pushViz(device.id, loopMagnitude(device));
         scheduleManualFrame(dropping || value === 0);
     });
-    row.append(head, input);
+    const ticks = document.createElement('div');
+    ticks.className = 'flex justify-between text-[8px] font-mono text-slate-500 px-0.5';
+    ticks.setAttribute('aria-hidden', 'true');
+    for (const mark of [0, 20, 40, 60, 80, 100]) {
+        const n = document.createElement('span');
+        n.textContent = String(mark);
+        ticks.append(n);
+    }
+    row.append(head, input, ticks);
     parent.append(row);
 }
 
@@ -7061,6 +7824,19 @@ function styleForDevice(id) {
     return deviceStyles.get(id) || state.teaseMode || 'classic';
 }
 
+function modeOf(id) {
+    const mode = deviceModes.get(id);
+    return mode === 'float' || mode === 'loop' || mode === 'traditional' ? mode : 'slider';
+}
+
+function dotDevices() {
+    return manualDevices.filter((device) => manualOwned.has(device.id) && modeOf(device.id) !== 'traditional');
+}
+
+function loopingDevices() {
+    return dotDevices().filter((device) => modeOf(device.id) === 'loop' && manualLoops.has(device.id));
+}
+
 function paintManualStyleButtons() {
     document.querySelectorAll('[data-style]').forEach((btn) => {
         const owner = btn.getAttribute('data-style-for');
@@ -7077,7 +7853,7 @@ function pickPlayStyle(device, mode) {
     if (isRemoteViewer || !device || !device.id) return;
     deviceStyles.set(device.id, mode);
     paintManualStyleButtons();
-    if (isRemoteController) sendPeerCommand({ type: 'MODE_CHANGE', mode, enabled: true, device: device.id });
+    if (isRemoteController) sendControllerCommand({ type: 'MODE_CHANGE', mode, enabled: true, device: device.id });
     else updateEngine();
 }
 
@@ -7103,13 +7879,9 @@ function setDeviceOwner(device, you) {
             ? 'px-2 py-1 text-[10px] font-bold bg-purple-600 text-white'
             : 'px-2 py-1 text-[10px] font-bold bg-slate-900 text-slate-400';
     });
-    const controls = document.querySelector(`[data-own-controls="${CSS.escape(device.id)}"]`);
-    controls?.classList.toggle('hidden', !you);
-    const note = document.querySelector(`[data-own-note="${CSS.escape(device.id)}"]`);
-    note?.classList.toggle('hidden', you);
-    const stage = document.getElementById('manualLoopStage');
-    if (stage) delete stage.dataset.key;
+    paintManualChrome();
     renderLoopLanes();
+    ensureToySelection();
     scheduleManualFrame(true);
 }
 
@@ -7126,8 +7898,10 @@ function renderManualDevices(devices) {
     }
     const key = manualDevices.map((item) => `${item.id}:${item.kind}:${item.role}`).join('|');
     if (root.dataset.key === key) {
+        root.dataset.count = String(manualDevices.length);
         if (claimNew && manualDriving) scheduleManualFrame(true);
         renderLoopLanes();
+        ensureToySelection();
         return;
     }
     root.dataset.key = key;
@@ -7137,6 +7911,7 @@ function renderManualDevices(devices) {
         const empty = document.createElement('p');
         empty.className = 'text-[10px] text-slate-400';
         empty.textContent = 'No toy is connected on their side yet. A stroker gets speed and one stroke bar. A vibrator gets one slider.';
+        root.dataset.count = '0';
         root.append(empty);
         renderLoopLanes();
         return;
@@ -7144,12 +7919,17 @@ function renderManualDevices(devices) {
     for (const device of manualDevices) {
         const you = manualOwned.has(device.id);
         const card = document.createElement('div');
-        card.className = 'p-2.5 rounded-xl border border-slate-800 bg-slate-950 space-y-2' + (device.kind === 'stroke' ? ' sm:col-span-2' : '');
+        card.className = 'p-2.5 rounded-xl border border-slate-800 bg-slate-950 space-y-2 min-w-0';
+        card.setAttribute('data-toy-card', device.id);
+        card.addEventListener('click', (event) => {
+            if (event.target.closest('button, input, [data-loop-lane], [data-stroke-range]')) return;
+            selectToy(device.id);
+        });
         const title = document.createElement('div');
-        title.className = 'flex items-center justify-between gap-2';
+        title.className = 'flex items-start justify-between gap-2';
         const name = document.createElement('span');
         name.className = 'text-xs font-bold text-slate-100 truncate';
-        name.textContent = device.name;
+        name.textContent = shortToyName(device.name);
         const role = document.createElement('span');
         role.className = 'text-[9px] uppercase tracking-wider text-slate-500 shrink-0';
         role.textContent = device.role;
@@ -7169,8 +7949,28 @@ function renderManualDevices(devices) {
             btn.addEventListener('click', () => setDeviceOwner(device, choice[0] === 'you'));
             modes.append(btn);
         }
-        title.append(name, role, modes);
+        const corner = document.createElement('div');
+        corner.className = 'min-w-0 flex flex-col gap-1';
+        const toyModes = document.createElement('div');
+        toyModes.className = 'flex flex-wrap gap-1';
+        toyModes.setAttribute('data-toy-modes', device.id);
+        for (const [mode, label] of [['slider', 'Slider'], ['float', 'Float'], ['loop', 'Loop'], ['traditional', 'Traditional']]) {
+            const modeBtn = document.createElement('button');
+            modeBtn.type = 'button';
+            modeBtn.textContent = label;
+            modeBtn.setAttribute('data-toy-mode', mode);
+            modeBtn.setAttribute('data-toy-mode-for', device.id);
+            modeBtn.addEventListener('click', () => setDeviceMode(device, mode));
+            toyModes.append(modeBtn);
+        }
+        corner.append(name, role, toyModes);
+        title.append(corner, modes);
         card.append(title);
+        const stack = document.createElement('div');
+        stack.className = 'grid min-h-[11rem] gap-1.5';
+        stack.style.gridTemplateRows = '3fr 1fr';
+        const controlWrap = document.createElement('div');
+        controlWrap.className = 'relative min-h-[7.5rem]';
         const note = document.createElement('div');
         note.className = 'space-y-1.5' + (you ? ' hidden' : '');
         note.setAttribute('data-own-note', device.id);
@@ -7202,12 +8002,58 @@ function renderManualDevices(devices) {
         if (fields.includes('speed')) addManualSlider(controls, device, 'speed', 'Speed');
         if (fields.includes('level')) addManualSlider(controls, device, 'level', controlLabel(device.kind));
         if (fields.includes('strokeMin') && fields.includes('strokeMax')) addStrokeRange(controls, device);
-        card.append(note, controls);
+        const lane = document.createElement('div');
+        lane.className = 'absolute inset-0 rounded-lg border border-slate-800 bg-slate-950 touch-none';
+        lane.setAttribute('data-toy-lane', device.id);
+        const scale = document.createElement('div');
+        scale.className = 'absolute left-1 top-1 bottom-1 w-6 flex flex-col justify-between text-[8px] font-mono text-slate-500 text-right pointer-events-none';
+        scale.setAttribute('aria-hidden', 'true');
+        for (const mark of [100, 80, 60, 40, 20, 0]) {
+            const n = document.createElement('span');
+            n.textContent = String(mark);
+            scale.append(n);
+        }
+        const track = document.createElement('div');
+        track.className = 'absolute top-1 right-1 bottom-1 left-8 cursor-ns-resize';
+        track.setAttribute('data-loop-lane', device.id);
+        const fill = document.createElement('div');
+        fill.className = 'absolute left-0 right-0 bottom-0 bg-purple-900/40 pointer-events-none';
+        fill.setAttribute('data-loop-fill', device.id);
+        const dot = document.createElement('div');
+        dot.className = 'absolute left-1/2 -translate-x-1/2 w-[4.5rem] max-w-[80%] h-9 rounded-full bg-purple-500 border-2 border-white shadow-lg flex items-center justify-center px-1 pointer-events-none';
+        dot.setAttribute('data-loop-dot', device.id);
+        const bubble = document.createElement('span');
+        bubble.className = 'text-[9px] font-bold text-white truncate leading-none';
+        bubble.textContent = shortToyName(device.name);
+        dot.append(bubble);
+        track.append(fill);
+        for (const mark of [100, 80, 60, 40, 20, 0]) {
+            const line = document.createElement('div');
+            line.className = 'absolute left-0 right-0 border-t border-dashed border-slate-500/80 pointer-events-none';
+            line.style.top = `calc(${(100 - mark) / 100} * (100% - 2.75rem) + 1.125rem)`;
+            line.setAttribute('aria-hidden', 'true');
+            track.append(line);
+        }
+        track.append(dot);
+        track.addEventListener('pointerdown', (event) => startLoopDrag(device, track, event));
+        lane.append(scale, track);
+        const chart = document.createElement('div');
+        chart.className = 'relative h-full min-h-[2.75rem]';
+        chart.setAttribute('data-toy-chart', device.id);
+        const canvas = document.createElement('canvas');
+        canvas.className = 'absolute inset-0 block w-full h-full rounded-md bg-slate-950 border border-slate-800';
+        canvas.setAttribute('data-viz', device.id);
+        chart.append(canvas);
+        controlWrap.append(note, controls, lane);
+        stack.append(controlWrap, chart);
+        card.append(stack);
         root.append(card);
     }
+    root.dataset.count = String(manualDevices.length);
     paintManualStyleButtons();
     renderLoopLanes();
     paintManualChrome();
+    ensureToySelection();
     if (claimNew && manualDriving) scheduleManualFrame(true);
 }
 
@@ -7236,18 +8082,20 @@ function startManualPattern(id, extra = {}) {
     if (extra.tracks) manualPatternCmd.tracks = extra.tracks;
     if (extra.update) manualPatternCmd.update = true;
     if (extra.restart) manualPatternCmd.restart = extra.restart;
-    sendPeerCommand(manualPatternCmd);
+    sendControllerCommand(manualPatternCmd);
 }
 
-function publishDrawnLoops(restartId) {
+function publishDrawnLoops(restart) {
+    const looping = new Set(loopingDevices().map((device) => device.id));
     const tracks = [];
     for (const [id, loop] of manualLoops) {
-        tracks.push({ id, points: loop.points, periodMs: loop.periodMs });
+        if (looping.has(id)) tracks.push({ id, points: loop.points, periodMs: loop.periodMs });
     }
     if (!tracks.length) return;
+    // Toys without a track play their own slider or float value alongside the loops.
     const devices = ownedDrafts().map((draft) => {
         const copy = { ...draft };
-        delete copy.position;
+        if (looping.has(draft.id)) delete copy.position;
         return copy;
     });
     const updating = Boolean(manualPatternOn && manualPatternCmd && manualPatternCmd.id === 'drawn');
@@ -7256,47 +8104,160 @@ function publishDrawnLoops(restartId) {
         tracks,
         devices,
         update: updating,
-        restart: restartId ? [restartId] : []
+        restart: [].concat(restart || [])
     });
 }
 
-function modeButtonClass(on) {
-    return on
-        ? 'px-2.5 py-1.5 rounded-lg bg-purple-600 text-white text-[11px] font-bold cursor-pointer'
-        : 'px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-100 cursor-pointer';
+// "Lovense Hush" is shown as Hush. The Handy and other names stay whole.
+function shortToyName(name) {
+    const text = String(name || '').replace(/\s+/g, ' ').trim();
+    const parts = text.split(' ');
+    if (parts.length > 1 && parts[0].toLowerCase() === 'lovense') return parts.slice(1).join(' ');
+    return text;
+}
+
+function selectedOwnedToy() {
+    return manualDevices.find((device) => device.id === selectedToyId && manualOwned.has(device.id)) || null;
+}
+
+function paintToySelection() {
+    document.querySelectorAll('[data-toy-card]').forEach((card) => {
+        const on = card.getAttribute('data-toy-card') === selectedToyId && manualOwned.has(selectedToyId);
+        card.setAttribute('data-selected', on ? 'yes' : 'no');
+    });
+    const label = document.getElementById('manualLoopTarget');
+    if (!label) return;
+    const device = selectedOwnedToy();
+    label.textContent = device
+        ? `Loops for ${shortToyName(device.name)}. Tap another box to switch. Save keeps this toy's loop.`
+        : 'Tap a toy box, then a loop. Save keeps that toy\'s loop on this device.';
+}
+
+function ensureToySelection() {
+    if (!selectedOwnedToy()) {
+        const first = manualDevices.find((device) => manualOwned.has(device.id));
+        selectedToyId = first ? first.id : '';
+    }
+    paintToySelection();
+}
+
+function selectToy(id) {
+    if (!id || !manualOwned.has(id)) return;
+    selectedToyId = id;
+    paintToySelection();
+}
+
+// A loop button or Save acts on the toy box that is selected.
+function playLoopOnToys(periodMs, shapeFor) {
+    const device = selectedOwnedToy();
+    const targets = device ? [device] : [];
+    if (!manualDriving || !targets.length) {
+        flashSaveLoopButton('Select a toy first');
+        return;
+    }
+    cancelTouchReturn();
+    const now = Date.now();
+    for (const device of targets) {
+        deviceModes.set(device.id, 'loop');
+        const draft = ensureDraft(device);
+        delete draft.position;
+        manualLoops.set(device.id, { points: shapeFor(device), periodMs, startedAt: now });
+    }
+    manualTouchMode = 'loop';
+    paintManualChrome();
+    renderLoopLanes();
+    startTouchViz();
+    publishDrawnLoops(targets.map((device) => device.id));
+}
+
+function playBuiltInLoop(id) {
+    playLoopOnToys(DEFAULT_PATTERN_MS, (device) => {
+        const peak = peaksFromValues([ensureDraft(device)])[0];
+        const field = controlsForKind(device.kind).includes('level') ? 'level' : 'speed';
+        const top = field === 'level' ? peak.level : peak.speed;
+        const levels = patternPreview(id, MAX_DRAWN_POINTS);
+        return levels.map((value, index) => ({
+            t: index / (levels.length - 1),
+            [field]: Math.round((value * top) / 100)
+        }));
+    });
 }
 
 function paintManualChrome() {
-    const traditional = manualTraditional;
-    const sliderOn = !traditional;
-    document.getElementById('manualTouch')?.classList.toggle('hidden', traditional);
-    const sliderBtn = document.getElementById('manualSliderBtn');
-    const traditionalBtn = document.getElementById('manualTraditionalBtn');
-    const floatBtn = document.getElementById('manualFloatBtn');
-    const loopBtn = document.getElementById('manualLoopBtn');
-    const floatOn = sliderOn && manualTouchMode === 'float';
-    const loopOn = sliderOn && manualTouchMode === 'loop';
-    sliderBtn?.setAttribute('aria-pressed', sliderOn ? 'true' : 'false');
-    floatBtn?.setAttribute('aria-pressed', floatOn ? 'true' : 'false');
-    loopBtn?.setAttribute('aria-pressed', loopOn ? 'true' : 'false');
-    traditionalBtn?.setAttribute('aria-pressed', traditional ? 'true' : 'false');
-    if (sliderBtn) sliderBtn.className = modeButtonClass(sliderOn);
-    if (floatBtn) floatBtn.className = modeButtonClass(floatOn);
-    if (loopBtn) loopBtn.className = modeButtonClass(loopOn);
-    if (traditionalBtn) traditionalBtn.className = modeButtonClass(traditional);
+    const owned = manualDevices.filter((device) => manualOwned.has(device.id));
+    manualTraditional = owned.length > 0 && owned.every((device) => modeOf(device.id) === 'traditional');
     document.querySelectorAll('[data-own-controls]').forEach((el) => {
         const id = el.getAttribute('data-own-controls');
         const you = manualOwned.has(id);
-        el.classList.toggle('hidden', !you || !traditional);
+        el.classList.toggle('hidden', !you || modeOf(id) !== 'traditional');
     });
-    const hint = document.getElementById('manualTouchHint');
-    if (hint) {
-        hint.textContent = manualTouchMode === 'float'
-            ? 'Float holds the dot where you leave it. Higher is more. The bottom is nothing. The line under each toy is what it is doing.'
-            : manualTouchMode === 'loop'
-                ? 'Loop repeats the shape you draw. Higher is more. The bottom is nothing. The line under each toy is the pattern it is playing.'
-                : 'Slider. Higher is more. The bottom is nothing. Letting go returns the dot to nothing. Float keeps it. Loop repeats the shape.';
+    document.querySelectorAll('[data-own-note]').forEach((el) => {
+        const id = el.getAttribute('data-own-note');
+        el.classList.toggle('hidden', manualOwned.has(id));
+    });
+    document.querySelectorAll('[data-toy-lane]').forEach((el) => {
+        const id = el.getAttribute('data-toy-lane');
+        const you = manualOwned.has(id);
+        el.classList.toggle('hidden', !you || modeOf(id) === 'traditional');
+    });
+    document.querySelectorAll('[data-toy-modes]').forEach((row) => {
+        const id = row.getAttribute('data-toy-modes');
+        const you = manualOwned.has(id);
+        row.classList.toggle('hidden', !you);
+    });
+    document.querySelectorAll('[data-toy-mode]').forEach((btn) => {
+        const id = btn.getAttribute('data-toy-mode-for');
+        const on = manualOwned.has(id) && btn.getAttribute('data-toy-mode') === modeOf(id);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+        btn.className = on
+            ? 'px-1.5 py-0.5 rounded-md bg-purple-600 text-white text-[9px] font-bold cursor-pointer'
+            : 'px-1.5 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-300 text-[9px] font-bold cursor-pointer';
+    });
+}
+
+function applyModeToOwned(mode) {
+    for (const device of manualDevices) {
+        if (!manualOwned.has(device.id)) continue;
+        if (mode !== 'loop') manualLoops.delete(device.id);
+        deviceModes.set(device.id, mode);
+        if (mode === 'traditional' || mode === 'slider') {
+            const draft = ensureDraft(device);
+            delete draft.position;
+        }
     }
+    if (mode !== 'loop') {
+        manualPatternOn = false;
+        manualPatternCmd = null;
+        manualVizStarted = 0;
+    }
+    manualTouchMode = mode === 'float' ? 'float' : mode === 'loop' ? 'loop' : 'spring';
+    paintManualChrome();
+    renderLoopLanes();
+    startTouchViz();
+    scheduleManualFrame(true);
+}
+
+function setDeviceMode(device, mode) {
+    if (!device || !manualOwned.has(device.id)) return;
+    const prev = modeOf(device.id);
+    const next = prev === mode ? 'slider' : mode;
+    if (prev === 'loop' && next !== 'loop') manualLoops.delete(device.id);
+    deviceModes.set(device.id, next);
+    if (next === 'traditional' || next === 'slider') {
+        const draft = ensureDraft(device);
+        delete draft.position;
+    }
+    if (!loopingDevices().length) {
+        manualPatternOn = false;
+        manualPatternCmd = null;
+        manualVizStarted = 0;
+    }
+    manualTouchMode = next === 'float' ? 'float' : next === 'loop' ? 'loop' : 'spring';
+    paintManualChrome();
+    renderLoopLanes();
+    startTouchViz();
+    if (next === 'slider' && prev === 'loop') easeToRest(device);
+    else scheduleManualFrame(true);
 }
 
 function showSliderDots() {
@@ -7307,64 +8268,22 @@ function showSliderDots() {
 }
 
 function setSliderMode() {
-    if (!manualTraditional && manualTouchMode === 'spring') {
-        paintManualChrome();
-        return;
-    }
-    const leavingLoop = manualTouchMode === 'loop';
-    if (leavingLoop) {
-        syncDraftsFromPattern();
-        manualPatternOn = false;
-        manualPatternCmd = null;
-        manualVizStarted = 0;
-        manualLoops.clear();
-        easeToRest(loopDevices());
-    }
-    manualTouchMode = 'spring';
-    showSliderDots();
+    applyModeToOwned('slider');
 }
 
 function setTraditional() {
-    if (manualTraditional) {
-        paintManualChrome();
-        return;
-    }
-    syncDraftsFromPattern();
-    manualPatternOn = false;
-    manualPatternCmd = null;
-    manualVizStarted = 0;
-    manualLoops.clear();
     cancelTouchReturn();
-    manualTouchMode = 'spring';
-    for (const draft of ownedDrafts()) delete draft.position;
-    manualTraditional = true;
-    paintManualChrome();
-    scheduleManualFrame(true);
+    applyModeToOwned('traditional');
 }
 
 function setTouchMode(mode) {
-    const fromTraditional = manualTraditional;
-    const next = !fromTraditional && manualTouchMode === mode ? 'spring' : mode;
-    const leavingLoop = manualTouchMode === 'loop' && next !== 'loop';
-    if (leavingLoop) {
-        syncDraftsFromPattern();
-        manualPatternOn = false;
-        manualPatternCmd = null;
-        manualVizStarted = 0;
-        manualLoops.clear();
-        if (next === 'spring') {
-            easeToRest(loopDevices());
-        } else {
-            cancelTouchReturn();
-            scheduleManualFrame(true);
-        }
-    }
-    manualTouchMode = next;
-    showSliderDots();
+    const owned = manualDevices.filter((device) => manualOwned.has(device.id));
+    const all = owned.length > 0 && owned.every((device) => modeOf(device.id) === mode);
+    applyModeToOwned(all ? 'slider' : mode);
 }
 
 function loopDevices() {
-    return manualDevices.filter((device) => manualOwned.has(device.id));
+    return dotDevices();
 }
 
 function loopMagnitude(device) {
@@ -7377,76 +8296,14 @@ function loopMagnitude(device) {
 function placeLoopDot(id, value) {
     const dot = document.querySelector(`[data-loop-dot="${CSS.escape(id)}"]`);
     const v = Math.max(0, Math.min(100, Number(value) || 0));
-    if (dot) dot.style.top = `calc(${(100 - v) * 0.78}% + 6px)`;
+    if (dot) dot.style.top = `calc(${(100 - v) / 100} * (100% - 2.75rem))`;
     const fill = document.querySelector(`[data-loop-fill="${CSS.escape(id)}"]`);
     if (fill) fill.style.height = `${v}%`;
     pushViz(id, v);
 }
 
-function renderVizRow(devices) {
-    const root = document.getElementById('manualViz');
-    if (!root) return;
-    const key = devices.map((item) => item.id).join('|');
-    if (root.dataset.key === key && root.childElementCount) return;
-    root.dataset.key = key;
-    root.replaceChildren();
-    if (!devices.length) return;
-    root.className = 'grid gap-1';
-    root.style.gridTemplateColumns = `repeat(${devices.length}, minmax(0, 1fr))`;
-    for (const device of devices) {
-        const cell = document.createElement('div');
-        cell.className = 'min-w-0';
-        const canvas = document.createElement('canvas');
-        canvas.className = 'block w-full h-10 rounded-md bg-slate-950 border border-slate-800';
-        canvas.setAttribute('data-viz', device.id);
-        const name = document.createElement('div');
-        name.className = 'text-[8px] text-slate-500 truncate text-center';
-        name.textContent = device.name;
-        cell.append(canvas, name);
-        root.append(cell);
-    }
-}
-
 function renderLoopLanes() {
-    const stage = document.getElementById('manualLoopStage');
-    if (!stage || manualTraditional) return;
-    const devices = loopDevices();
-    renderVizRow(devices);
-    const key = devices.map((item) => item.id).join('|');
-    if (stage.dataset.key === key && stage.childElementCount) {
-        for (const device of devices) placeLoopDot(device.id, loopMagnitude(device));
-        return;
-    }
-    stage.dataset.key = key;
-    stage.replaceChildren();
-    if (!devices.length) {
-        const empty = document.createElement('p');
-        empty.className = 'absolute inset-0 flex items-center justify-center text-center text-[10px] text-slate-500 px-3';
-        empty.textContent = 'Set a toy to You. Each one gets a dot here.';
-        stage.append(empty);
-        return;
-    }
-    const row = document.createElement('div');
-    row.className = 'absolute inset-0 flex';
-    for (const device of devices) {
-        const lane = document.createElement('div');
-        lane.className = 'relative flex-1 min-w-0 border-l border-slate-800 first:border-l-0 cursor-ns-resize';
-        lane.setAttribute('data-loop-lane', device.id);
-        const fill = document.createElement('div');
-        fill.className = 'absolute left-0 right-0 bottom-0 bg-purple-900/50 pointer-events-none';
-        fill.setAttribute('data-loop-fill', device.id);
-        const dot = document.createElement('div');
-        dot.className = 'absolute left-1/2 -translate-x-1/2 w-5 h-5 rounded-full bg-purple-400 border-2 border-white shadow pointer-events-none';
-        dot.setAttribute('data-loop-dot', device.id);
-        const label = document.createElement('div');
-        label.className = 'absolute bottom-1 left-0 right-0 px-0.5 text-center text-[8px] text-slate-400 truncate pointer-events-none';
-        label.textContent = device.name;
-        lane.append(fill, dot, label);
-        lane.addEventListener('pointerdown', (event) => startLoopDrag(device, lane, event));
-        row.append(lane);
-    }
-    stage.append(row);
-    for (const device of devices) placeLoopDot(device.id, loopMagnitude(device));
+    for (const device of loopDevices()) placeLoopDot(device.id, loopMagnitude(device));
 }
 
 function loopSnapshot(t) {
@@ -7536,14 +8393,19 @@ function easeToRest(devices) {
 }
 
 function startLoopDrag(device, lane, event) {
-    if (!manualDriving || manualTraditional) return;
+    if (!manualDriving || modeOf(device.id) === 'traditional') return;
+    selectToy(device.id);
     event.preventDefault();
     lane.setPointerCapture(event.pointerId);
     cancelTouchReturn();
-    if (manualPatternOn) {
-        manualPatternOn = false;
-        manualPatternCmd = null;
-        manualVizStarted = 0;
+    if (modeOf(device.id) === 'loop') {
+        manualLoops.delete(device.id);
+        if (loopingDevices().length) publishDrawnLoops();
+        else {
+            manualPatternOn = false;
+            manualPatternCmd = null;
+            manualVizStarted = 0;
+        }
     }
     const valueOf = (ev) => {
         const rect = lane.getBoundingClientRect();
@@ -7576,7 +8438,7 @@ function startLoopDrag(device, lane, event) {
             const b = current.position ?? current.level ?? current.speed ?? 0;
             return Math.abs(a - b) >= 3;
         });
-        const action = touchRelease(manualTouchMode, moved);
+        const action = touchRelease(modeOf(device.id) === 'float' ? 'float' : modeOf(device.id) === 'loop' ? 'loop' : 'spring', moved);
         if (action === 'loop') {
             const mine = samples.map((sample) => ({
                 t: sample.t,
@@ -7732,7 +8594,7 @@ function startTouchViz() {
     if (manualVizRaf || typeof requestAnimationFrame !== 'function') return;
     const tick = () => {
         manualVizRaf = requestAnimationFrame(tick);
-        if (!manualDriving || manualTraditional || manualVizFrozen) return;
+        if (!manualDriving || !dotDevices().length || manualVizFrozen) return;
         paintTouchViz();
     };
     manualVizRaf = requestAnimationFrame(tick);
@@ -7743,32 +8605,132 @@ function stopTouchViz() {
     manualVizRaf = 0;
 }
 
+const CUSTOM_LOOP_KEY = 'edgeloop_custom_loops';
+
+function loadCustomLoops() {
+    return sanitizeCustomLoops(safeParse(CUSTOM_LOOP_KEY, []));
+}
+
+function storeCustomLoops(loops) {
+    safeSet(CUSTOM_LOOP_KEY, sanitizeCustomLoops(loops));
+}
+
+function sparkButton(label, levels, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-100 cursor-pointer';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 36 14');
+    svg.setAttribute('width', '36');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    const d = levels.map((level, index) => {
+        const x = levels.length === 1 ? 0 : (index / (levels.length - 1)) * 36;
+        const y = 13 - (Math.max(0, Math.min(100, level)) / 100) * 12;
+        return `${index === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`;
+    }).join(' ');
+    path.setAttribute('d', d);
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.5');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.append(path);
+    const text = document.createElement('span');
+    text.textContent = label;
+    btn.append(svg, text);
+    btn.addEventListener('click', onClick);
+    return btn;
+}
+
+function playCustomLoop(loop) {
+    playLoopOnToys(loop.periodMs, (device) => loop.points.map((point) => {
+        const sample = { t: point.t };
+        if (device.kind === 'stroke') sample.position = point.level;
+        else if (controlsForKind(device.kind).includes('level')) sample.level = point.level;
+        else sample.speed = point.level;
+        return sample;
+    }));
+}
+
+function flashSaveLoopButton(text) {
+    const btn = document.getElementById('manualSaveLoopBtn');
+    if (!btn) return;
+    btn.textContent = text;
+    clearTimeout(btn._resetTimer);
+    btn._resetTimer = setTimeout(() => { btn.textContent = 'Save this loop'; }, 2200);
+}
+
+function saveCurrentLoop() {
+    const device = selectedOwnedToy();
+    if (!device) {
+        flashSaveLoopButton('Select a toy first');
+        return;
+    }
+    const loop = manualLoops.get(device.id);
+    const entryName = shortToyName(device.name);
+    if (!loop || modeOf(device.id) !== 'loop') {
+        flashSaveLoopButton(`Draw a loop on ${entryName} first`);
+        return;
+    }
+    const points = (loop.points || []).map((point) => ({
+        t: point.t,
+        level: point.position ?? point.level ?? point.speed ?? 0
+    })).filter((point) => Number.isFinite(point.t) && Number.isFinite(point.level));
+    if (points.length < 2) return;
+    const named = typeof window.prompt === 'function' ? window.prompt(`Name the loop for ${entryName}`, 'My loop') : 'My loop';
+    const name = String(named || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+    if (!name) return;
+    const saved = loadCustomLoops();
+    const id = `c${Date.now().toString(36)}`.slice(0, 24);
+    saved.push({ id, name, periodMs: loop.periodMs || 2000, points });
+    storeCustomLoops(saved.slice(-12));
+    renderCustomLoopButtons();
+    flashSaveLoopButton('Saved on this device');
+}
+
+function deleteCustomLoop(id, name) {
+    const sure = typeof window.confirm !== 'function' || window.confirm(`Delete ${name}? This only removes it from this device.`);
+    if (!sure) return;
+    storeCustomLoops(loadCustomLoops().filter((loop) => loop.id !== id));
+    renderCustomLoopButtons();
+}
+
+function renderCustomLoopButtons() {
+    const patterns = document.getElementById('manualPatterns');
+    if (!patterns) return;
+    patterns.querySelectorAll('[data-custom-loop]').forEach((node) => node.remove());
+    for (const loop of loadCustomLoops()) {
+        const wrap = document.createElement('span');
+        wrap.className = 'inline-flex items-stretch';
+        wrap.setAttribute('data-custom-loop', loop.id);
+        const btn = sparkButton(loop.name, loop.points.map((point) => point.level), () => playCustomLoop(loop));
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.textContent = '×';
+        remove.setAttribute('aria-label', `Delete ${loop.name}`);
+        remove.className = 'px-1.5 rounded-r-lg border border-l-0 border-slate-700 bg-slate-900 hover:bg-rose-950 text-[12px] font-bold text-slate-300 hover:text-rose-200 cursor-pointer';
+        remove.addEventListener('click', (event) => {
+            event.stopPropagation();
+            deleteCustomLoop(loop.id, loop.name);
+        });
+        btn.classList.add('rounded-r-none');
+        wrap.append(btn, remove);
+        patterns.append(wrap);
+    }
+}
+
 function initManualPanel() {
     const patterns = document.getElementById('manualPatterns');
     if (patterns && !patterns.dataset.ready) {
         patterns.dataset.ready = 'yes';
         for (const choice of PATTERN_CHOICES) {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = 'px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-bold text-slate-100 cursor-pointer';
-            btn.textContent = choice.label;
-            btn.addEventListener('click', () => startManualPattern(choice.id));
+            const btn = sparkButton(choice.label, patternPreview(choice.id), () => playBuiltInLoop(choice.id));
             patterns.append(btn);
         }
+        renderCustomLoopButtons();
     }
-    document.getElementById('manualModeBtn')?.addEventListener('click', () => {
-        manualEpoch += 1;
-        manualUiHoldUntil = Date.now() + 800;
-        const next = !manualDriving;
-        manualDeclined = !next;
-        setManualModeUi(next);
-        sendPeerCommand({ type: 'MANUAL_ARM', on: next, epoch: manualEpoch });
-        if (next) scheduleManualFrame(true);
-    });
-    document.getElementById('manualSliderBtn')?.addEventListener('click', () => setSliderMode());
-    document.getElementById('manualFloatBtn')?.addEventListener('click', () => setTouchMode('float'));
-    document.getElementById('manualLoopBtn')?.addEventListener('click', () => setTouchMode('loop'));
-    document.getElementById('manualTraditionalBtn')?.addEventListener('click', () => setTraditional());
+    document.getElementById('manualSaveLoopBtn')?.addEventListener('click', () => saveCurrentLoop());
     paintManualChrome();
 }
 
@@ -7855,6 +8817,7 @@ function applyRemoteTelemetry(data) {
     updateTimerDisplay();
     redrawChart();
     if (Array.isArray(data.devices)) {
+        state.remoteToyReady = data.devices.some((item) => item && item.connected && item.kind !== 'heart' && item.role !== 'off');
         paintRemoteDevices(data.devices);
         if (isRemoteController) renderManualDevices(data.devices);
     }
@@ -7890,7 +8853,7 @@ function syncTelemetry() {
     if (isRemotePage) return;
     const readiness = hardwareReadiness();
     deviceCatalog = sharedDeviceCatalog();
-    broadcastPeerTelemetry({
+    const telemetry = {
         type: 'TELEMETRY',
         hr: state.hrCurrent,
         hrSeen: Boolean(state.hrReadingSeen),
@@ -7931,7 +8894,10 @@ function syncTelemetry() {
             noContact: state.hrNoContact,
             silentMs: state.hrSignalSilentMs
         }
-    });
+    };
+    broadcastPeerTelemetry(telemetry);
+    pushAgentTelemetry(telemetry);
+    pushAgentState();
 }
 
 // Copy a share link. navigator.clipboard only exists in secure contexts
@@ -7976,6 +8942,9 @@ async function copyLinkFrom(inputId, btnId) {
 
 document.getElementById('controlleeCopyBtn')?.addEventListener('click', () => {
     copyLinkFrom('controlleeShareUrl', 'controlleeCopyBtn').catch(() => {});
+});
+document.getElementById('agentCopyBtn')?.addEventListener('click', () => {
+    copyLinkFrom('agentShareUrl', 'agentCopyBtn').catch(() => {});
 });
 
 let loadedScriptHash = '';
@@ -8191,7 +9160,7 @@ if (!isRemotePage && scriptFeed && document.getElementById('playerVideo')) {
             applyModeSelection(strokeBeforeScript && strokeBeforeScript !== 'script' ? strokeBeforeScript : 'classic');
         }
         syncFollowScript();
-        if (isRemoteController) sendPeerCommand({ type: 'MODE_CHANGE', mode: state.teaseMode, enabled: true });
+        if (isRemoteController) sendControllerCommand({ type: 'MODE_CHANGE', mode: state.teaseMode, enabled: true });
         else syncTelemetry();
     });
     function togglePlayer(force) {
@@ -8425,11 +9394,63 @@ if (advancedSettings.micEnabled && !isRemotePage) showMicReenable(true);
 if (advancedSettings.voiceEnabled) paintIdlePrompt();
 watchChartResize(document.getElementById('hrChart'), redrawChart);
 if (isRemoteController) {
-    document.getElementById('sessionSetupManual')?.classList.remove('hidden');
     initManualPanel();
 }
 
-if (isRemotePage && remoteRoom) {
+function partnerFailure(message) {
+    markRemoteLinkLost(`${message} The address on this phone says ?partner=. On the tablet, reload until the footer says v1.1.5.32, turn Share Control off and on, and copy the link again. The new link says ?agent=.`);
+}
+
+async function connectFromPartnerRoom(peerId) {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+        try {
+            const response = await fetch(`/api/room/${encodeURIComponent(peerId)}`, { cache: 'no-store' });
+            if (response.ok) {
+                const body = await response.json();
+                if (isAgentToken(body && body.token)) {
+                    connectAgentControl(body.token);
+                    return;
+                }
+            }
+        } catch (e) { /* the tablet may still be publishing the room */ }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    const started = initRemotePeer(peerId, 'controller', {
+        onConnected: () => {
+            remoteLinkUp = true;
+            remoteLinkLost = false;
+            lastTelemetryAt = Date.now();
+            setRemoteRoleStatus('Live');
+            hideAlertBanner('remote');
+            armManualDefault();
+        },
+        onTelemetryReceived: applyRemoteTelemetry,
+        onDisconnected: () => {
+            remoteLinkUp = false;
+            partnerFailure('Host disconnected.');
+        },
+        onSignallingLost: () => setRemoteRoleStatus(remoteLinkLost ? 'Disconnected' : 'Signalling lost'),
+        onPeerClosed: () => {
+            remoteLinkUp = false;
+            partnerFailure('The signalling connection closed.');
+        },
+        onPeerError: (message) => {
+            remoteLinkUp = false;
+            partnerFailure(`Signalling error: ${message}.`);
+        }
+    });
+    if (!started) partnerFailure('This phone could not open the live link.');
+}
+
+if (agentRoom) {
+    lockRemoteLimitInputs();
+    lockRemoteControls();
+    connectAgentControl(agentRoom);
+} else if (partnerRoom && isRemoteController) {
+    lockRemoteLimitInputs();
+    lockRemoteControls();
+    connectFromPartnerRoom(partnerRoom);
+} else if (isRemotePage && remoteRoom) {
     lockRemoteLimitInputs();
     lockRemoteControls();
     const started = initRemotePeer(remoteRoom, isRemoteViewer ? 'viewer' : 'controller', {

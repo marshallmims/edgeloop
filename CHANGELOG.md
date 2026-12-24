@@ -4,6 +4,124 @@ All notable changes to EdgeLoop are documented here. Entries are grouped by
 the area of the app they touch; forum reports that prompted a change are
 credited by username.
 
+## 1.1.5.39
+
+- **Soft Landing eases down from the speed the toys are already at.** A falling pulse does not speed them back up, and the session ends when the 45 seconds are done. Climax waits until Finished me.
+
+## 1.1.5.38
+
+- **Edge Training follows the ending you picked.** Climax still finishes you after the holds. Soft Landing eases the toys down, and the card says so. Strict Denial stops every toy and ends the session. A session length is the window for that ending. Endless waits until the holds are done.
+
+## 1.1.5.37
+
+- **Share Control keeps the same link up.** The tablet reconnects that link if the socket drops, and the phone keeps trying instead of sitting on Connecting. The tablet says a controller is connected when the phone opens the link, before a slider moves. A PeerJS error no longer looks like the phone is gone.
+
+## 1.1.5.36
+
+- **An AI can hold a live socket on the agent link.** Add /session to that link and open it as a WebSocket. Each state message is the same document a GET returns, including a companion view in the names a local companion already uses. Send a command on the socket to change the session. Closing the socket does not stop the session. A person still uses the controller link.
+
+## 1.1.5.35
+
+- **Start without HR sensor is the start button.** On the share screen, with a toy connected and no heart-rate monitor, that button says Start without HR sensor. There is no second button under the links. Solo still waits for a sensor.
+
+## 1.1.5.34
+
+- **Share Control can start with no heart-rate monitor.** A button, Start without HR sensor, shows on the share screen and on the controller when a toy is connected and no monitor is. Solo still waits for a sensor. With no pulse, the toys move only when the controller moves them. Stop still stops them.
+
+## 1.1.5.33
+
+- **The phone stays connected when its socket closes.** The Pixel opened the new ?agent= link, then the live socket closed and the page gave up. It now keeps reading the tablet with ordinary requests, so that closed socket is not the end of the link.
+
+## 1.1.5.32
+
+- **An old controller link can still reach a phone.** The address in the screenshot says ?partner=. Android asks a public room service for that, and the service says the tablet is not there. The tablet now publishes that room through EdgeLoop, and the phone follows it. The link on the tablet should say ?agent=. Reload the tablet until the footer says v1.1.5.32, then copy a new link.
+
+## 1.1.5.31
+
+- **A phone can open the controller link.** Android was asking a public room service for the host, and that service said the room was not there. The controller link now connects through EdgeLoop itself, so a Pixel or a Galaxy can use it. Copy a new link after this update. An old link still depends on that room service.
+
+## 1.1.5.30
+
+- **A long finger loop stays slow.** A loop was cut to 8 seconds, so a long slow stroke played back fast when the finger let go. It now keeps the time the finger took, up to 60 seconds. The shape keeps the turns, up to 64 points, and fills the time between them.
+- **Share Control works with no heart-rate monitor.** The toys still follow the finger. Start still waits for a pulse. Stop on the host stops the toys until the controller moves again.
+- **The controller page is easier to use with a thumb.** The drag lane is taller on a phone, and the buttons are larger. If a phone cannot open the live link, it says to use Chrome on the same Wi-Fi as the computer.
+
+## 1.1.5.29
+
+- **Share Control has an agent link under the controller link.** A person still opens the controller link and uses the page. The agent link is for an AI or another app. Reading it shows the session length, play style, endgame, heart rate, and what the toys are being sent. Posting a command to that same link changes the session. The toys and the heart-rate monitor stay on your screen. Stop there still stops the toys.
+
+## 1.1.5.28
+
+- **No Nut November rolls to the next day while the page is open.** Yesterday's count clears at midnight, and when you come back to the tab. A reload is not required.
+
+## 1.1.5.27
+
+- **The Handy no longer asks for a battery percentage.** The device does not report one, so that request is gone. The button still names the model, and a full stroke still uses the rated speed.
+
+## 1.1.5.26
+
+- **This firmware is not sending the Handy battery percentage.** A connected Handy 2 Pro reports that it has a battery, and none of its status calls include the level. The empty battery icon is no longer shown. If a percentage arrives later, it is shown on the button. The Handy status line says when the firmware is not sending one.
+
+## 1.1.5.25
+
+- **The Handy battery number comes from the live stream.** Asking only for battery updates made the server send nothing, so the icon stayed empty. The connection now listens to the device stream, and uses a level already in the device info when one is there. A Handy 1 still has no battery line.
+
+## 1.1.5.24
+
+- **A slow Handy move glides.** Fast strokes still use the rated top speed. A slow drag was sprinting to each point and braking, which felt rough. A slow move now takes about as long as the finger did, and it still brakes at the point you asked for.
+
+## 1.1.5.23
+
+- **The Handy battery percentage shows.** The icon was up because the device has a battery, but the number lives in a separate update and that update was not being read. It is read when you connect, and again when the level changes. A Handy 1 still has no battery line.
+
+## 1.1.5.22
+
+- **The controller graph follows faster.** It was keeping 20 seconds and skipping samples, so the line on the person being controlled lagged and stepped. It now keeps 8 seconds, takes a sample about every 40 ms, and slides while the page is in front.
+- **The Handy button names the model and, when it has one, the battery.** Handy 1 runs from the wall and has no battery. Handy 2 and Handy 2 Pro both have one. A full stroke is timed at the rated top speed: 400 mm/s on the 1 and the 2, 450 mm/s on the Pro. The Pro's faster overclock is not used.
+
+## 1.1.5.21
+
+- **A saved loop can be deleted.** Each loop you made has an × beside it. Confirming removes that loop from this device. The built-in loops stay.
+
+## 1.1.5.20
+
+- **The EdgeLoop Control button is gone.** You or EdgeLoop on each toy is the switch.
+- **Toy boxes share the row.** One toy is full width. Two sit side by side. Three sit in thirds. Four or more use a two-by-two grid. On a phone they stack, one per row.
+- **A loop plays on the toy you picked.** Tap a box, then a loop, and only that toy runs it. Save this loop keeps that toy's shape, and the line under Loops names the toy. Dotted lines mark 0, 20, 40, 60, 80, and 100 on the drag panel.
+- **Lovense is left off the toy title.** Hush, Edge, and Domi show the name after the brand.
+
+## 1.1.5.19
+
+- **A pause stops the channel bars and the controller graph.** The toys were already stopping. The primary and secondary bars, and the line of what the controller was sending, kept moving on the person being controlled. They now drop to nothing with the toys.
+- **Don't show this again keeps the click.** Focusing the window was hiding the note before the click finished, so it opened whatever sat underneath, often The Handy. The note stays up long enough to take the click.
+- **Each toy is one box.** The name, You or EdgeLoop, Slider, Float, Loop, Traditional, the drag control or the sliders, and the line of what that toy is doing all sit in that toy's box. The line is the bottom quarter. The shared row of those buttons is gone.
+
+## 1.1.5.18
+
+- **Manual control reaches the toys again.** A slider move was being thrown away on the way to the host, so a controller could turn EdgeLoop on and off but could not move a toy. Slider, Float, Loop, and Traditional go through again. Those moves are still left out of the session log.
+- **Don't show this again stays on the warning.** The click was landing on The Handy card under the note, so the warning came back. The choice is saved on the press, and the note stays up until that click is finished.
+
+## 1.1.5.17
+
+- **The focused-window warning no longer covers the page.** It was a full-screen veil, so a controller open in a second Chrome window on Linux could not drag the toys. The note stays at the top and the page under it still works. **Don't show this again** hides it, and **Focused window warning** in Advanced Session Settings turns it back on.
+- **The controllee can hide the controller graph.** Hide controller collapses it. Show controller brings it back. The choice stays in this browser.
+
+## 1.1.5.16
+
+- **Every toy picks its own mode.** Slider, Float, Loop, and Traditional sit in the top left of each toy's box, so The Handy can run a loop while a Lovense follows a slider or floats where you left it. The buttons along the top still set every toy at once.
+- **The toys are bubbles with their names in them.** The bubble you drag is bigger, and a 0 to 100 scale runs down the side. Traditional sliders show 0, 20, 40, 60, 80, and 100 under them.
+- **Each loop button shows its shape.** A small line on the button is one cycle of what that loop will do.
+- **Save your own loops.** Draw a loop and tap **Save this loop** to name it. It shows up with the other loops on this device, for whoever you control next. Only the name and the shape are kept.
+- **The person being controlled can see the controller.** While Share Control is on, a graph under the heart rate shows what the controller is sending to each toy. It is the command, not proof the toy moved.
+
+## 1.1.5.15
+
+- **The session log includes Share Control.** It records when a controller or a viewer connects and drops, the signalling state, the round trip, packet loss, and the kind of command that arrived. It does not record an IP address, a room link, or a peer id.
+
+## 1.1.5.14
+
+- **The Handy follows faster.** A full stroke was given almost a second, so the slider felt slow. A later command that only moved the target a little was given a tenth of a second while the carriage was still far away, so the same trip was sometimes quick and sometimes slow. Each move is timed from where the carriage is, at a speed closer to what the slider can hold. It still brakes at the position you asked for, and a full stroke still has time to arrive.
+
 ## 1.1.5.13
 
 - **The Handy uses the whole stroke again.** Each new position was only given about a tenth of a second, and the carriage brakes at the end of that, so a full sweep only covered a short slice. A long move now has time to arrive, and position mode opens the full travel window first.
@@ -78,8 +196,16 @@ credited by username.
 - **Manual control is on the controller.** Each connected toy gets the controls it actually has. A stroker gets speed and a stroke range. A vibrator gets one level. Pulse, Wave, Ramp, Edge, and Climb are loops. Drag the pad to draw a loop and it repeats. Slow and Stop land immediately. A slider that is held stays there. A silent link eases the toys off, and a loop stops if the controller goes quiet. Stroke commands stay inside the travel limits already set on the toys. If the controller drops, the toys stop.
 - **The heart rate is sent when a reading arrives.** The one-second clock still sends the rest of the session.
 
+## 1.1.4.32
+
+- **The page says when it is not the focused window.** The screen blurs and a banner stays up until you click back. Space and the other keys are going to the other window, and toy updates can slow down while the page is in the background.
+
 ## 1.1.4.31
 
+This build is the live release on edgeloop.app. The install uses the plain heartbeat icon. The DEV badge stays on dev.edgeloop.app only.
+
+- **The live site uses the plain icon.** The tab, the header, and a home-screen install are the heartbeat, with no DEV bar. The installed name is EdgeLoop.
+- **A session log is there when you ask for it.** History has the switch on the live site, off until you turn it on. A finished session then offers the JSON download. The file stays in this browser. EdgeLoop does not upload it.
 - **Play Style and Session Endgame share one row.** The two headings sit on the same line, and the two cards start and end together. One click on the card opens both lists.
 - **No Nut November does not offer an orgasm.** The mode is renamed from NNN practice. Reaching the day's edge quota eases the toys down and ends the session. The denial percent is gone.
 

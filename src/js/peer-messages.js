@@ -66,7 +66,10 @@ export function sanitizeCommand(raw, role = 'controller') {
     switch (raw.type) {
         case 'SESSION_STATE': {
             const status = oneOf(raw.status, COMMAND_STATUSES);
-            return status ? { type: 'SESSION_STATE', status } : null;
+            if (!status) return null;
+            const command = { type: 'SESSION_STATE', status };
+            if (raw.withoutHr === true) command.withoutHr = true;
+            return command;
         }
         case 'SESSION_RESET':
             return { type: 'SESSION_RESET' };
@@ -100,6 +103,19 @@ export function sanitizeCommand(raw, role = 'controller') {
             const fastest = clampNumber(raw.fastest, 0, 100, true);
             if (slowest === undefined || fastest === undefined) return null;
             return { type: 'SPEED_WINDOW', slowest, fastest };
+        }
+        case 'DURATION': {
+            const mode = oneOf(raw.mode, ['fixed', 'range', 'endless']);
+            if (!mode) return null;
+            if (mode === 'endless') return { type: 'DURATION', mode };
+            if (mode === 'fixed') {
+                const minutes = clampNumber(raw.minutes, 1, 1440, true);
+                return minutes === undefined ? null : { type: 'DURATION', mode, minutes };
+            }
+            const minMinutes = clampNumber(raw.minMinutes, 1, 1440, true);
+            const maxMinutes = clampNumber(raw.maxMinutes, 1, 1440, true);
+            if (minMinutes === undefined || maxMinutes === undefined || minMinutes > maxMinutes) return null;
+            return { type: 'DURATION', mode, minMinutes, maxMinutes };
         }
         case 'MANUAL_ARM': {
             if (typeof raw.on !== 'boolean') return null;

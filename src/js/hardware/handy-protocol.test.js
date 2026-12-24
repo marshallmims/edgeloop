@@ -12,14 +12,19 @@ import {
     followPosition,
     firmwareMajor,
     hdspBody,
+    HANDY_DEVICES,
     hdspMove,
+    hdspTimingFor,
+    hdspEstimatedPosition,
+    HDSP_MS_PER_PERCENT,
+    HDSP_MIN_DURATION_MS,
     normalizeSlideRange,
     normalizeEnvelope,
+    classifyHandyDevice,
     classifyHandyResponse,
     describeSlideAdjustment,
     isHampModeError,
     describeDeviceStop,
-    parseBatteryLevel,
     describeHandyInfo
 } from './handy-protocol.js';
 
@@ -136,27 +141,6 @@ describe('classifyHandyResponse', () => {
     });
 });
 
-describe('parseBatteryLevel', () => {
-    it('returns null when the field is absent', () => {
-        assert.equal(parseBatteryLevel({}), null);
-        assert.equal(parseBatteryLevel(null), null);
-        assert.equal(parseBatteryLevel({ battery: 'n/a' }), null);
-    });
-    it('does not scale integer percentages', () => {
-        assert.equal(parseBatteryLevel({ battery: 1 }), 1);
-        assert.equal(parseBatteryLevel({ battery: 85 }), 85);
-        assert.equal(parseBatteryLevel({ batteryLevel: 100 }), 100);
-    });
-    it('scales fractional 0-1 values', () => {
-        assert.equal(parseBatteryLevel({ battery: 0.42 }), 42);
-        assert.equal(parseBatteryLevel({ battery: 0.999 }), 100);
-    });
-    it('clamps out-of-range values', () => {
-        assert.equal(parseBatteryLevel({ battery: 140 }), 100);
-        assert.equal(parseBatteryLevel({ battery: -3 }), null);
-    });
-});
-
 describe('describeHandyInfo', () => {
     it('formats firmware and model', () => {
         assert.equal(describeHandyInfo({ fwVersion: '3.2.3', model: 'Handy 1.1' }), 'fw 3.2.3, Handy 1.1');
@@ -192,18 +176,64 @@ describe('clampEndMargin', () => {
     });
 });
 
+describe('which Handy answered', () => {
+    it('treats firmware 3 as a Handy 1, which has no battery', () => {
+        const device = classifyHandyDevice({ info: { fwVersion: '3.2.3', model: 'Handy 1.1' } });
+        assert.equal(device.id, 'handy1');
+        assert.equal(device.hasBattery, false);
+        assert.equal(device.maxMmPerSec, 400);
+        assert.equal(hdspTimingFor(device).maxDurationMs, 275);
+    });
+
+    it('treats a firmware 4 device that says it has no battery as a Handy 1', () => {
+        const device = classifyHandyDevice({
+            info: { fw_version: '4.1.0', hw_model_name: 'H01' },
+            capabilities: { battery: false, slider: 1 }
+        });
+        assert.equal(device, HANDY_DEVICES.handy1);
+    });
+
+    it('treats a battery device whose rated ceiling is 400 as a Handy 2', () => {
+        const device = classifyHandyDevice({
+            info: { fw_version: '4.2.0', hw_model_name: 'H02' },
+            capabilities: { battery: true },
+            slider: { x_stroke_max: 125, x_max_speed_theoretical: 400, x_max_speed: 400, overclock_enabled: false }
+        });
+        assert.equal(device.id, 'handy2');
+        assert.equal(device.hasBattery, true);
+        assert.equal(hdspTimingFor(device).maxDurationMs, 313);
+    });
+
+    it('uses the Pro rated 450 and ignores an 800 overclock', () => {
+        const device = classifyHandyDevice({
+            info: { fw_version: '4.2.2', hw_model_name: 'H02' },
+            capabilities: { battery: true },
+            slider: { x_stroke_max: 125, x_max_speed_theoretical: 450, x_max_speed: 800, overclock_enabled: true }
+        });
+        assert.equal(device.id, 'handy2pro');
+        assert.equal(device.maxMmPerSec, 450);
+        assert.equal(hdspTimingFor(device).maxDurationMs, 278);
+    });
+
+    it('does not guess when firmware 4 says nothing about a battery or a stroke', () => {
+        assert.equal(classifyHandyDevice({ info: { fw_version: '4.0.0' } }), null);
+        assert.equal(hdspTimingFor(null), null);
+    });
+});
+
 describe('hdspMove', () => {
-    it('brakes at the finger, and gives a full stroke time to arrive', () => {
+    it('brakes at the finger, and gives a full stroke one quick trip', () => {
         const first = hdspMove(5, -1);
         assert.equal(first.position, 5);
         assert.equal(first.stopOnTarget, true);
-        assert.ok(first.duration >= 800);
+        assert.equal(first.duration, 100 * HDSP_MS_PER_PERCENT);
+        assert.ok(first.duration > HDSP_MIN_DURATION_MS);
         const down = hdspMove(20, 95);
         assert.equal(down.position, 20);
         assert.equal(down.stopOnTarget, true);
-        assert.ok(down.duration >= 700);
+        assert.equal(down.duration, 75 * HDSP_MS_PER_PERCENT);
         const held = hdspMove(50, 50);
-        assert.equal(held.duration, 120);
+        assert.equal(held.duration, HDSP_MIN_DURATION_MS);
         const body = hdspBody(down);
         assert.equal(body.position, 20);
         assert.equal(body.xp, 20);
@@ -212,6 +242,28 @@ describe('hdspMove', () => {
         assert.equal(body.stop_on_target, true);
         assert.equal(firmwareMajor({ fwVersion: '4.2.2+44874492' }), 4);
         assert.equal(firmwareMajor({ fwVersion: '3.2.3' }), 3);
+    });
+
+    it('glides a slow finger and still sprints a fast one', () => {
+        const timing = hdspTimingFor(HANDY_DEVICES.handy2pro);
+        const slow = hdspMove(30, 25, timing, 120);
+        assert.ok(slow.duration > 40);
+        assert.equal(slow.duration, Math.round(120 * 1.6));
+        assert.equal(slow.stopOnTarget, true);
+        const fast = hdspMove(100, 0, timing, 60);
+        assert.equal(fast.duration, timing.maxDurationMs);
+    });
+
+    it('times the next move from where the carriage is, not from the last target', () => {
+        const leg = { from: 10, to: 90, duration: 320, sentAt: 1000 };
+        assert.equal(hdspEstimatedPosition(leg, 1000), 10);
+        assert.equal(hdspEstimatedPosition(leg, 1160), 50);
+        assert.equal(hdspEstimatedPosition(leg, 1400), 90);
+        assert.equal(hdspEstimatedPosition(null, 1160), -1);
+        // Halfway along that trip the finger is already at 20. The remaining
+        // distance is 30 percent, not the 70 between the two targets.
+        const caught = hdspMove(20, hdspEstimatedPosition(leg, 1160));
+        assert.equal(caught.duration, 30 * HDSP_MS_PER_PERCENT);
     });
 });
 

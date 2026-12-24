@@ -25,6 +25,7 @@ import {
     HANDY_MODE,
     HANDY_DEFAULT_END_MARGIN,
     applyEndMargin,
+    classifyHandyDevice,
     classifyHandyResponse,
     clampVelocity,
     describeDeviceStop,
@@ -34,9 +35,10 @@ import {
     firmwareMajor,
     hdspBody,
     hdspMove,
+    hdspTimingFor,
+    hdspEstimatedPosition,
     isHampModeError,
     normalizeSlideRange,
-    parseBatteryLevel,
     describeHandyInfo
 } from './handy-protocol.js';
 
@@ -68,6 +70,8 @@ export const HANDY_TIMINGS = {
 
 let handyKey = '';
 let handyInfo = null;
+let handyProfile = null;
+let handyTiming = null;
 let handyIsHampRunning = false;
 // 'hamp' oscillates a stroke window. 'hdsp' moves to a position (Loop).
 let handyDrive = 'hamp';
@@ -75,7 +79,11 @@ let hdspPending = null;
 let hdspTimer = null;
 let hdspBusy = false;
 let hdspLastSend = 0;
+let hdspLastCommandAt = 0;
 let hdspLastPosition = -1;
+// The move that is in flight. The next duration is timed from where this
+// says the carriage is, not from the target it has not reached yet.
+let hdspLeg = null;
 let hdspSlide = { min: -1, max: -1 };
 let hdspSettled = false;
 let hdspFailed = false;
@@ -156,6 +164,10 @@ export function getHandyInfo() {
     return handyInfo;
 }
 
+export function getHandyProfile() {
+    return handyProfile;
+}
+
 function rememberHandyMove(move, error = '') {
     const row = {
         t: Date.now(),
@@ -215,6 +227,7 @@ function clearHdspQueue() {
     hdspBusy = false;
     hdspSettled = false;
     hdspLastPosition = -1;
+    hdspLeg = null;
     if (hdspTimer) {
         clearTimeout(hdspTimer);
         hdspTimer = null;
@@ -223,6 +236,31 @@ function clearHdspQueue() {
 
 function useHandyV3() {
     return firmwareMajor(handyInfo) >= 4;
+}
+
+async function handyV3Get(path, key) {
+    const res = await fetch(`${HANDY_V3_BASE}${path}`, {
+        method: 'GET',
+        headers: v3Headers(resolveApplicationId(), key, { json: false })
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    const verdict = classifyHandyResponse(res.ok, res.status, data, path);
+    if (!verdict.ok) return null;
+    return data && data.result && typeof data.result === 'object' ? data.result : data;
+}
+
+async function readHandyProfile(key, info) {
+    let next = info;
+    let capabilities = null;
+    let slider = null;
+    if (firmwareMajor(info) >= 4) {
+        const fresh = await handyV3Get('/info', key).catch(() => null);
+        if (fresh) next = { ...info, ...fresh };
+        capabilities = await handyV3Get('/capabilities', key).catch(() => null);
+        slider = await handyV3Get('/settings/slider', key).catch(() => null);
+    }
+    return { info: next, profile: classifyHandyDevice({ info: next, capabilities, slider }) };
 }
 
 async function handyV3(path, body, key = handyKey) {
@@ -508,8 +546,8 @@ async function verifyKey(key) {
 // only then replace the current link. A live device is brought to a
 // confirmed stop before its key is dropped; if that stop is never confirmed
 // the current link is left exactly as it was and the error says so, so
-// STOP keeps reaching the device that is moving. Resolves with { battery,
-// info, description }; throws a descriptive Error on any failure.
+// STOP keeps reaching the device that is moving. Resolves with { info,
+// profile, description }; throws a descriptive Error on any failure.
 export async function connectHandy(key) {
     const trimmed = (key || '').trim();
     if (!trimmed) throw new Error('Connection key is empty');
@@ -539,12 +577,16 @@ export async function connectHandy(key) {
     cancelOfflineStop();
     stopOfflinePolling();
     handyKey = trimmed;
-    handyInfo = info;
+    const loaded = await readHandyProfile(trimmed, info);
+    handyInfo = loaded.info || info;
+    handyProfile = loaded.profile;
+    handyTiming = hdspTimingFor(handyProfile);
     handyConnected = true;
     handyIsHampRunning = false;
     handyDrive = 'hamp';
     clearHdspQueue();
     hdspLastSend = 0;
+    hdspLastCommandAt = 0;
     hdspLastPosition = -1;
     hdspSlide = { min: -1, max: -1 };
     handyStartInFlight = false;
@@ -563,8 +605,8 @@ export async function connectHandy(key) {
     startOfflinePolling();
 
     return {
-        battery: parseBatteryLevel(info),
         info,
+        profile: handyProfile,
         description: describeHandyInfo(info)
     };
 }
@@ -590,6 +632,8 @@ export function disconnectHandy() {
     clearHdspQueue();
     handyKey = '';
     handyInfo = null;
+    handyProfile = null;
+    handyTiming = null;
     handyLastStrokeSent = { min: -1, max: -1 };
     handyLastVelocitySent = -1;
     resetDeviceNotices();
@@ -808,8 +852,19 @@ function pumpHdsp() {
         const target = hdspPending ? hdspPending.position : pending.position;
         const same = hdspLastPosition >= 0 && Math.abs(target - hdspLastPosition) < 1;
         if (same && hdspSettled) return;
-        const move = hdspMove(target, hdspLastPosition);
+        const sentAt = Date.now();
+        const estimated = hdspEstimatedPosition(hdspLeg, sentAt);
+        const origin = estimated >= 0 ? estimated : hdspLastPosition;
+        const pace = hdspLastCommandAt ? sentAt - hdspLastCommandAt : 0;
+        const move = hdspMove(target, origin, handyTiming, pace);
+        hdspLastCommandAt = sentAt;
         const row = rememberHandyMove(move);
+        hdspLeg = {
+            from: origin >= 0 ? origin : move.position,
+            to: move.position,
+            duration: move.duration,
+            sentAt
+        };
         hdspLastPosition = move.position;
         if (useHandyV3()) {
             await handyV3('/hdsp/xpt', {
@@ -833,10 +888,12 @@ function pumpHdsp() {
         if (err && (err.code === 429 || /rate limit/i.test(String(err.message || '')))) {
             hdspGapMs = Math.min(1000, hdspGapMs + 40);
             hdspLastPosition = -1;
+            hdspLeg = null;
             hdspSettled = false;
             return;
         }
         hdspLastPosition = -1;
+        hdspLeg = null;
         hdspSettled = false;
         handyMotionError = handyFaultLabel(err);
         const row = handyTrace.length ? handyTrace[handyTrace.length - 1] : null;
@@ -936,15 +993,4 @@ export function stopHandyOnUnload() {
         return false;
     }
     return true;
-}
-
-// The v2 spec has no battery endpoint. GET /info is the only place a level
-// could appear; returns null when it does not.
-export async function queryHandyBattery(key = handyKey) {
-    try {
-        const info = await handyRequest('/info', { key, countFailure: false });
-        return parseBatteryLevel(info);
-    } catch (e) {
-        return null;
-    }
 }
